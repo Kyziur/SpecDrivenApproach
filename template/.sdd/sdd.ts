@@ -10,7 +10,7 @@ import type { Catalog } from './requirements.ts';
 import { report, under, validateManual } from './trace.ts';
 import type { Settings } from './trace.ts';
 
-const VERSION = '2.2.0';
+const VERSION = '2.3.0';
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ARCHIVE = /^\d{4}-\d{2}-\d{2}-(.+)$/;
 const TASK = /^\s*[-*+]\s+\[([ xX])\]\s+\S/gm;
@@ -244,6 +244,7 @@ export function verify(root:string,id:string) {
   const p=changeDir(root,id);
   check(changes(root).length===1,'Keep exactly one active delivery change on the branch');
   ready(p); context(root,[],id);
+  native(root,'lifecycle','actions','--json');
   let result=new Map<string,string>();
   replay(root,snapshot(root),p,id,(after,prior,next)=>{
     checkContinuity(prior,next,knownRetired(root,prior,next,'HEAD'));
@@ -294,6 +295,7 @@ export function gate(root:string,baseRef:string) {
   const prior=baseSpecs(root,base), current=snapshot(root);
   const currentCatalog=buildCatalog(live(root));
   graph(root,new Set(current.keys())); assertTrace(root,currentCatalog);
+  native(root,'lifecycle','actions','--json');
   if(current.size) native(root,'validate','--specs','--strict');
   const prefix='openspec/changes/archive/';
   const archivedNames=(paths:string[])=>new Set(paths.filter(p=>p.startsWith(prefix)&&p.slice(prefix.length).includes('/')).map(p=>p.slice(prefix.length).split('/')[0]));

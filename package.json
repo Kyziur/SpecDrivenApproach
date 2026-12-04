@@ -21,10 +21,14 @@
     "init": "node bin/sdd.mjs init"
   },
   "dependencies": {
-    "@fission-ai/openspec": "2.2.0"
+    "@fission-ai/openspec": "2.3.0"
   },
   "devDependencies": {
     "@types/node": "22.19.0",
     "typescript": "5.9.3"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "tar": "^8.0.2"
   }
 }

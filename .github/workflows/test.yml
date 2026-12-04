@@ -19,7 +19,6 @@ jobs:
       - run: npm install
       - name: Dependency audit (report)
         run: npm audit --json
-        continue-on-error: true
       - name: Capture generated lockfiles for review
         if: runner.os == 'Linux'
         run: |

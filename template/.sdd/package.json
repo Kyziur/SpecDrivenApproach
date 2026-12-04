@@ -6,9 +6,13 @@
     "node": ">=22.20.0"
   },
   "dependencies": {
-    "@fission-ai/openspec": "2.2.0"
+    "@fission-ai/openspec": "2.3.0"
   },
   "scripts": {
     "sdd": "node sdd.ts"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.2",
+    "tar": "^8.0.2"
   }
 }

@@ -11,3 +11,26 @@ rules:
   tasks:
     - Include executable verification and trace markers; update checkboxes only after completing the work.
     - Do not mix future work into the current delivery.
+
+# Native OpenSpec skills receive these advisory checkpoints too.
+# The SDD CLI and required PR check remain the enforcing mechanisms.
+lifecycle:
+  actions:
+    sdd-check-context:
+      title: Resolve scoped context before implementation
+      instructions: |
+        Read .github/skills/sdd/SKILL.md. Run node .sdd/sdd.ts status and context --change <id>.
+        Resolve blockers before edits; use search/show for relevant requirements and never load all archives.
+    sdd-check-delivery:
+      title: Verify traceable delivery before archive
+      instructions: |
+        Follow .github/skills/sdd/SKILL.md. Run real product tests and record evidence.
+        Run node .sdd/sdd.ts verify <id> and stop if it fails.
+        Use node .sdd/sdd.ts finish <id> as the only archive entry point; do not invoke native archive again.
+  triggers:
+    - on: change.apply.before
+      action: sdd-check-context
+      mode: auto
+    - on: change.archive.before
+      action: sdd-check-delivery
+      mode: auto

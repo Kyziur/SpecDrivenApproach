@@ -157,6 +157,14 @@ test('prospective coverage blocks newly introduced acceptance criteria before ar
   assert.equal(status(f.root).state,'verification');assert.match(JSON.stringify(status(f.root)),/LOAN-AC-003/);
   assert.match(read(f.spec),/three active loans/);
 });
+test('native lifecycle actions are delivered to agents at relevant checkpoints',()=>{
+  const f=fixture();
+  const data=JSON.parse(native(f.root,'lifecycle','actions','--at','change.apply.before','--json'));
+  assert.equal(data.actions[0].id,'sdd-check-context');
+  const archive=JSON.parse(native(f.root,'lifecycle','actions','--at','change.archive.before','--json'));
+  assert.equal(archive.actions[0].id,'sdd-check-delivery');
+  assert.match(archive.actions[0].instructions,/sdd\.ts verify/);
+});
 test('native instructions are callable for active change',()=>{
   const f=fixture();const data=JSON.parse(native(f.root,'instructions','tasks','--change','raise-loan-limit','--json'));
   assert.equal(typeof data,'object');
