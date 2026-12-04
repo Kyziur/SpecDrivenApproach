@@ -1,0 +1,23 @@
+name: SDD lifecycle
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  sdd:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - run: npm install -g @fission-ai/openspec@2.2.0
+      - name: Validate delivery lifecycle and replay delta
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python .sdd/sdd.py gate --base "$BASE_SHA"

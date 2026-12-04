@@ -1,0 +1,25 @@
+name: Distribution tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - run: npm install -g @fission-ai/openspec@2.2.0
+      - run: python -m unittest discover -s tests -v
+        env:
+          SDD_REQUIRE_OPENSPEC: '1'
