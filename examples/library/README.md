@@ -1,30 +1,35 @@
-# Example: library lending
+# Worked example — library lending
 
-This small fixture starts with a working three-loan limit, an unrelated notification capability, real code/test markers and an unimplemented change proposing five loans. It is not a production library application.
+The example has a three-loan limit, an unrelated notification capability, actual test-name AC IDs and one proposed change to five loans.
 
-1. Copy this directory into a scratch repository. Run `node bin/sdd.mjs init <scratch-directory>` from the distribution.
-2. In the scratch product, run `npm ci --prefix .sdd`. Set `source_paths` to `["src/"]` and `test_paths` to `["tests/"]` in settings. Commit the shipped lockfile.
-3. Initialize Git, add everything except `openspec/changes/raise-loan-limit`, commit as the baseline, and create a feature branch. Then restore/add the change directory on the feature branch.
+1. Copy this directory into a scratch repository. Run node bin/sdd.mjs init <scratch-directory> from the distribution.
+2. From the scratch product, run npm ci --prefix .sdd. Configure the settings as in the [adoption guide](../../docs/adoption.md): source_paths = src/, test_paths = tests/, Node test command and JUnit report path.
+3. Move openspec/changes/raise-loan-limit temporarily outside the product. Initialize Git, commit the baseline on main, create a feature branch, then restore the change directory. Bind it with node .sdd/sdd.ts bind raise-loan-limit --base main.
 
-Ask an agent: “Increase the concurrent loan limit to five and deliver the change.” The agent should resume the existing change, not create a second one. Expected discovery from the product root:
+Ask an agent: “Increase the concurrent loan limit to five and deliver the change.”
 
 ```console
-node .sdd/sdd.ts status
+node .sdd/sdd.ts status --base main
 node .sdd/sdd.ts search "loan limit"
 node .sdd/sdd.ts show LOAN-BR-001
 node .sdd/sdd.ts trace LOAN-BR-001
 node .sdd/sdd.ts context --change raise-loan-limit
 ```
 
-The relevant living spec is loan-policy; notifications and archived changes are not returned by context. Trace shows the implementation marker and two AC-to-test markers. Before implementation, finish rejects unchecked tasks.
-
-Change MAX_LOANS to 5; update the boundary assertions to 4 and 5, keeping the IDs and markers. Run `node --test tests/library.test.mjs`. Only after passing, tick both tasks and record the actual command, outcome and review limitations in verification.md. Run:
+Only loan-policy is selected; notifications and archives are not returned. Before implementation, finish rejects unchecked tasks. Update MAX_LOANS to 5 and boundary assertions to 4 and 5, keeping test IDs. Complete the tasks only after implementing and testing.
 
 ```console
 node .sdd/sdd.ts verify raise-loan-limit
 node .sdd/sdd.ts finish raise-loan-limit
 ```
 
-Inspect the canonical and archive changes, commit the package, then run `node .sdd/sdd.ts gate --base main` (use your actual baseline branch name). Coverage now still maps the same IDs to the changed implementation and tests. The unrelated notification spec must remain unchanged.
+Both commands execute the configured real test runner and read fresh JUnit results. Finish archives and updates the living spec. Status now reports commit-and-gate, not idle. Review the diff, commit product/test/spec/archive together, then:
 
-The distribution tests automate these steps using the pinned native OpenSpec package, including negative cases. The fixture tests tooling, not an actual LLM conversation; see the evaluation protocol for that.
+```console
+node .sdd/sdd.ts gate --base main
+node .sdd/sdd.ts evidence --base main
+```
+
+The unrelated notification spec remains unchanged. Gate is structural, while evidence verifies actual execution for the committed head. Distribution tests run this lifecycle with real OpenSpec on Windows and Ubuntu.
+
+For a real-agent trial, follow [the evaluation protocol](../../docs/evaluation.md). Fixture tests prove the tool's contracts, not actual LLM behavior.

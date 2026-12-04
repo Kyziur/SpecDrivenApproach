@@ -1,10 +1,10 @@
-# SpecDrivenApproach — portable SDD v0.2
+# SpecDrivenApproach — portable SDD v0.3
 
-An opinionated, repository-local delivery layer for coding agents. OpenSpec owns living specifications, delta semantics and artifact dependencies; TypeScript owns context discovery, stable requirement IDs, traceability and completion policy. No Python, vector database, background service or custom merge engine.
+Develop a product through normal conversations with coding agents. OpenSpec owns living specifications, delta semantics, artifact dependencies and task progress. A small TypeScript layer adds scoped retrieval, stable IDs, traceability, actual test evidence and independent delivery checks.
 
-## Install into a product
+## Start here
 
-Requirements: Node.js 22.20+ (native erasable TypeScript), npm and Git. No runtime dependency on the product's technology stack.
+Requirements: Node.js 22.20+, npm, Git with full history. Product technology and model provider are unrestricted; the product must expose its own test command and test results. OpenSpec 2.3.0 is pinned. The package is private/unpublished.
 
 From a checkout of this distribution:
 
@@ -19,83 +19,72 @@ npm ci --prefix .sdd
 node .sdd/sdd.ts status
 ```
 
-Commit the shipped `.sdd/package-lock.json` so product CI uses `npm ci --prefix .sdd`. The installer preserves existing product instructions, settings and OpenSpec config; it refuses conflicting managed files. It does not automatically migrate existing specs or update existing v0.1 installations. Adopt v0.2 as a reviewed baseline in a separate PR. Use the native `spec-driven` schema (custom schemas are not supported by this release).
-
-Set `.sdd/settings.json`:
-
-```json
-{
-  "version": 2,
-  "source_paths": ["src/"],
-  "test_paths": ["tests/"],
-  "product_paths": ["contracts/"],
-  "related": {},
-  "manual": {}
-}
-```
-
-The union of all three path lists defines product delivery coverage. Adapt them to your repository, including deployment/configuration files when they affect product behavior. Source/test paths also define where trace markers are discovered. Empty lists are installer placeholders, not meaningful product coverage. Establish a clean canonical baseline: reconcile completed changes, move future proposals to branches, annotate existing requirements/tests, and review the baseline before requiring the gate. Enable the **SDD lifecycle / sdd** required PR check with up-to-date branch protection alongside existing product tests and reviews. Protect policy/tool/config changes by review.
-
-The installer adds a common entry block to AGENTS.md and Copilot instructions, one skill, the CLI, settings, and CI. Harnesses that do not honor these entry points need an explicit adapter. This package has an npm bin entry for `sdd`, but is not published to a registry; run the repository-local CLI today. OpenSpec is pinned to 2.3.0 in the local package, with security overrides for cross-spawn and tar. Use its public CLI, not internal APIs. New projects also receive native Lifecycle Actions as advisory checkpoints for upstream skills. Existing OpenSpec config is preserved; if desired, merge the lifecycle block from the template manually. These actions do not enforce policy; the SDD gate does.
+**Install is not activation.** Configure product paths and test execution; establish a reviewed baseline in a separate PR. Then activate the workflows and required checks. Follow [the adoption guide](docs/adoption.md). This supports existing products without requiring all legacy test mappings at once.
 
 ## Daily use
 
-Ask the agent naturally: “Add an export feature”, “Fix the calculation”, “Plan the next change”, or “Continue the current task”. No slash command is mandatory. Read-only questions must not create changes. The agent follows the installed skill.
+Ask naturally: “Add an export feature”, “Fix the calculation”, “Plan the next change”, or “Continue the current task”. No slash command is mandatory. Read-only questions create no change.
 
-All commands below use the prefix `node .sdd/sdd.ts` (or `sdd` when the distribution bin is installed).
+| Work | Process |
+| --- | --- |
+| Trivial, behavior-neutral | Direct change, applicable tests, reviewed SDD-Skip reason; no spec artifacts |
+| Meaningful internal refactor | Lightweight native skip_specs change, concise artifacts |
+| Changed product contract | Full OpenSpec delta, tests, verification and archive |
+
+The agent uses a single [SDD skill](template/.agents/skills/sdd/SKILL.md) with generated discovery adapters for Codex/AGENTS.md, Copilot, Claude Code, OpenCode and Oh My Pi. Actual harness activation and token savings are not yet benchmarked.
+
+## CLI reference
+
+Prefix commands with `node .sdd/sdd.ts` from the product root, or use the installed distribution bin.
 
 | Command | Purpose |
 | --- | --- |
-| `status` | Derived state, OpenSpec artifact status, next action, blockers |
-| `catalog "loan"` | Compact capability IDs and purpose summaries |
-| `search "loan limit"` | Ranked requirement/AC IDs and titles; no bulk bodies |
-| `show LOAN-BR-001` | Exact requirement block with scenarios |
-| `related LOAN-AC-001` | Requirement family and related capability hints |
-| `trace LOAN-BR-001` | Code markers, scenario/test markers and source paths |
-| `next-id LOAN AC` | Suggest next unused ID using current/active/history; not a reservation |
-| `coverage` | Generated mapping report, missing/stale references |
-| `context --change raise-loan-limit` | Relevant canonical/delta paths and IDs |
-| `new raise-loan-limit` | Create one native OpenSpec change |
-| `instructions raise-loan-limit specs` | Native artifact instructions and dependencies |
-| `validate` | Validate current canonical IDs, mappings and OpenSpec format |
-| `verify raise-loan-limit` | Preview archive and validate resulting IDs/traceability |
-| `finish raise-loan-limit` | Re-verify, native archive and compare to preview |
-| `gate --base main` | On a clean committed checkout, replay and enforce delivery |
+| `status --base main` | Derived state, next action, blockers; no replay |
+| `catalog "loan"`, `search "loan limit"` | Bounded capability and requirement discovery |
+| `show LOAN-BR-001`, `related LOAN-AC-001` | One requirement or related IDs |
+| `trace LOAN-BR-001`, `coverage` | Static navigation and summary, not proof |
+| `coverage --capability loan-policy` | Bounded mapping details |
+| `next-id LOAN AC` | Candidate ID from live/active/history; not a reservation |
+| `context --change raise-loan-limit` | Relevant paths and dependency hints |
+| `new CHANGE --base main` | Create and bind a native change |
+| `bind CHANGE --base main` | Bind an existing native change |
+| `instructions CHANGE specs` | Native artifact instructions |
+| `verify CHANGE`, `finish CHANGE` | Native archive preview, actual test execution, then archive |
+| `gate --base main` | Independent structural check of committed Git trees |
+| `evidence --base main` | Run product tests and verify fresh results for the committed head |
+| `reconcile --base main` | Preview safe canonical reconciliation; use --apply after review |
+| `validate`, `activate` | Check baseline and enable workflows explicitly |
 
-## Stable identifiers and traceability
-
-Use globally unique, permanent IDs inside normal OpenSpec headings:
+## Requirements and traceability
 
 ```markdown
 ### Requirement: [LOAN-BR-001] Concurrent loan limit
-The system SHALL reject new loans when the member has five active loans.
+The system SHALL reject new loans when a member has five active loans.
 
 #### Scenario: [LOAN-AC-001] At the limit
 - **WHEN** a member with five active loans requests another loan
 - **THEN** the request is rejected
 ```
 
-Use FR for functional requirements, BR for business rules, NFR for non-functional requirements, AC for scenarios. IDs are local conventions compatible with OpenSpec's heading-based merger, not an upstream native stable-ID feature. Preserve full heading names on modifications; use the native rename operation for title changes where supported. Never reuse IDs. Use `next-id DOMAIN KIND` for a candidate; concurrent branches may pick the same candidate, so revalidate after rebasing.
+FR = functional requirement; BR = business rule; NFR = non-functional requirement; AC = acceptance criterion. IDs are permanent. Our bracketed format is a local convention, not a native OpenSpec stable-ID feature.
 
-Use standalone markers near the owning code and the actual test (adapt comment syntax):
-
-```ts
+```js
 // sdd:implements LOAN-BR-001
-export const canBorrow = (active: number) => active < 5;
+export const canBorrow = active => active < 5;
 
-// sdd:tests LOAN-AC-001
-test('reject at limit', () => assert.equal(canBorrow(5), false));
+test('[LOAN-AC-001] rejects at limit', () => assert.equal(canBorrow(5), false));
 ```
 
-Multiple IDs can be separated by spaces or commas. Marker discovery is language-neutral, not AST-aware. Use comments beginning with //, #, --, /* or * (HTML/XML comment markers are not supported in v0.2). Manual acceptance verification requires a reviewed reason and procedure in settings, plus actual execution evidence. A link is not proof of test quality or passing tests.
+Implementation comments and test-name/trait literals are navigation only. Fresh JUnit or TRX results from the configured product test runner establish linked/executed/passed outcomes. A report cannot prove the adequacy of assertions; human review and protected product checks remain necessary. A change-bound manual attestation is explicitly reported as requiring review, not as automated proof.
 
-## Design, example and verification
+## Read next
 
+- [Adopt, configure and protect a product](docs/adoption.md)
 - [Architecture and decisions](docs/architecture.md)
-- [Library worked example](examples/library/README.md)
-- [Agent workflow](template/.github/skills/sdd/SKILL.md)
+- [Runnable library example](examples/library/README.md)
+- [Review findings and regressions](docs/review-resolution.md)
 - [Live-agent evaluation protocol](docs/evaluation.md)
 
-Run `npm ci`, `npm run typecheck`, `npm test`. Distribution CI runs on Ubuntu and Windows with real OpenSpec. The included scenario demonstrates a normal delivery and negative cases; actual harness conversations and token savings still require empirical evaluation.
+Run `npm ci`, `npm run typecheck`, `npm test`. Distribution CI covers Windows and Ubuntu, with real OpenSpec.
 
-v0.2 keeps flat capability IDs, one change per branch/PR, no active changes on the default branch and immutable archives. Gates verify artifacts, marker coverage and replay; real product CI and independent review remain necessary. The CLI cannot sandbox a model's context, prove approval or prove semantic alignment.
+The tool is a guardrail, not an authorization boundary, context sandbox, semantic proof or replacement for product CI. See the architecture and adoption guide for exact guarantees.

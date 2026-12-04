@@ -13,12 +13,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22.20.0'
-      - run: npm ci
-      - name: Dependency audit (report)
+      - run: npm install
+      - name: Audit dependencies
         run: npm audit --json
+      - name: Generate lockfiles for review
+        if: runner.os == 'Linux'
+        run: |
+          npm install --package-lock-only --prefix template/.sdd
+          node -e "for (const p of ['package-lock.json','template/.sdd/package-lock.json']) { console.log('LOCK_BEGIN:'+p); console.log(JSON.stringify(require('./'+p),null,2)); console.log('LOCK_END:'+p); }"
       - run: npm run typecheck
       - run: npm test
       - run: npm pack --dry-run

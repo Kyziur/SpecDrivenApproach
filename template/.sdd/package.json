@@ -6,7 +6,9 @@
     "node": ">=22.20.0"
   },
   "dependencies": {
-    "@fission-ai/openspec": "2.3.0"
+    "@fission-ai/openspec": "2.3.0",
+    "yaml": "2.9.1",
+    "saxes": "6.0.0"
   },
   "scripts": {
     "sdd": "node sdd.ts"

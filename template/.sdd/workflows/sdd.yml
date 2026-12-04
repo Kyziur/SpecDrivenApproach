@@ -1,0 +1,57 @@
+name: SDD trusted structure
+# Runs only the base-owned workflow and validator. The PR is fetched as Git data,
+# never checked out, installed, or executed. Do not add product tests to this job.
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, edited]
+permissions:
+  contents: read
+  statuses: write
+concurrency:
+  group: sdd-structure-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  structure:
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      IS_DRAFT: ${{ github.event.pull_request.draft }}
+    steps:
+      - name: Mark reviewed head pending
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state=pending -f context=sdd/trusted-structure \
+            -f description="Base-owned structural validation"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - name: Install base-owned validator
+        run: npm ci --ignore-scripts --prefix .sdd
+      - name: Fetch and inspect exact PR commit as data
+        run: |
+          git fetch --no-tags origin "refs/pull/$PR_NUMBER/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$HEAD_SHA"
+          args=()
+          if [ "$IS_DRAFT" = true ]; then args+=(--proposal); fi
+          node .sdd/sdd.ts gate --base "$BASE_SHA" --head "$HEAD_SHA" "${args[@]}"
+      - name: Publish reviewed head status
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          state=failure
+          if [ "$JOB_STATUS" = success ]; then state=success; fi
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+            -f state="$state" -f context=sdd/trusted-structure \
+            -f description="Base-owned SDD structure gate" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

@@ -10,7 +10,9 @@
     "erasableSyntaxOnly": true,
     "types": [
       "node"
-    ]
+    ],
+    "noUnusedLocals": true,
+    "noUnusedParameters": true
   },
   "include": [
     "template/.sdd/**/*.ts",

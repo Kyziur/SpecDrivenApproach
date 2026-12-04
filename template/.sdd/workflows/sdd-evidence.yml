@@ -1,0 +1,38 @@
+name: SDD evidence
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+permissions:
+  contents: read
+jobs:
+  evidence:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: product
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - run: npm ci --ignore-scripts --prefix policy/.sdd
+      # Product code runs only here, in a normal unprivileged pull_request job.
+      # Add stack-specific SDK setup before this step in a separately reviewed policy PR.
+      - name: Execute required product tests and inspect fresh reports
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          IS_DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          if [ "$IS_DRAFT" = true ]; then
+            node policy/.sdd/sdd.ts gate --root product --base "$BASE_SHA" --proposal
+          else
+            node policy/.sdd/sdd.ts evidence --root product --base "$BASE_SHA"
+          fi
