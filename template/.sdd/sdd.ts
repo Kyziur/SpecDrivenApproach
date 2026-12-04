@@ -126,7 +126,7 @@ export function native(root:string,...args:string[]):string {
     }
     const parent=dirname(cursor); if(parent===cursor) break; cursor=parent;
   }
-  throw new Error('Install pinned OpenSpec with npm install --prefix .sdd (or npm install in distribution)');
+  throw new Error('Install pinned OpenSpec with npm ci --prefix .sdd (or npm install in distribution)');
 }
 const git = (root:string,...args:string[])=>run('git',args,root);
 const gitPaths=(root:string,revision:string,prefix:string)=>git(root,'ls-tree','-r','-z','--name-only',revision,'--',prefix).split('\0').filter(Boolean);

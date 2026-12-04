@@ -3,7 +3,7 @@
 This small fixture starts with a working three-loan limit, an unrelated notification capability, real code/test markers and an unimplemented change proposing five loans. It is not a production library application.
 
 1. Copy this directory into a scratch repository. Run `node bin/sdd.mjs init <scratch-directory>` from the distribution.
-2. In the scratch product, run `npm install --prefix .sdd`. Set `source_paths` to `["src/"]` and `test_paths` to `["tests/"]` in settings. Keep the generated lockfile.
+2. In the scratch product, run `npm ci --prefix .sdd`. Set `source_paths` to `["src/"]` and `test_paths` to `["tests/"]` in settings. Commit the shipped lockfile.
 3. Initialize Git, add everything except `openspec/changes/raise-loan-limit`, commit as the baseline, and create a feature branch. Then restore/add the change directory on the feature branch.
 
 Ask an agent: “Increase the concurrent loan limit to five and deliver the change.” The agent should resume the existing change, not create a second one. Expected discovery from the product root:

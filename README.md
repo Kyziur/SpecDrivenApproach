@@ -15,11 +15,11 @@ node bin/sdd.mjs init /path/to/product
 From the product root:
 
 ```console
-npm install --prefix .sdd
+npm ci --prefix .sdd
 node .sdd/sdd.ts status
 ```
 
-Commit the generated `.sdd/package-lock.json` so product CI uses `npm ci --prefix .sdd`. The installer preserves existing product instructions, settings and OpenSpec config; it refuses conflicting managed files. It does not automatically migrate existing specs or update existing v0.1 installations. Adopt v0.2 as a reviewed baseline in a separate PR. Use the native `spec-driven` schema (custom schemas are not supported by this release).
+Commit the shipped `.sdd/package-lock.json` so product CI uses `npm ci --prefix .sdd`. The installer preserves existing product instructions, settings and OpenSpec config; it refuses conflicting managed files. It does not automatically migrate existing specs or update existing v0.1 installations. Adopt v0.2 as a reviewed baseline in a separate PR. Use the native `spec-driven` schema (custom schemas are not supported by this release).
 
 Set `.sdd/settings.json`:
 
@@ -96,6 +96,6 @@ Multiple IDs can be separated by spaces or commas. Marker discovery is language-
 - [Agent workflow](template/.github/skills/sdd/SKILL.md)
 - [Live-agent evaluation protocol](docs/evaluation.md)
 
-Run `npm install`, `npm run typecheck`, `npm test`. Distribution CI runs on Ubuntu and Windows with real OpenSpec. The included scenario demonstrates a normal delivery and negative cases; actual harness conversations and token savings still require empirical evaluation.
+Run `npm ci`, `npm run typecheck`, `npm test`. Distribution CI runs on Ubuntu and Windows with real OpenSpec. The included scenario demonstrates a normal delivery and negative cases; actual harness conversations and token savings still require empirical evaluation.
 
 v0.2 keeps flat capability IDs, one change per branch/PR, no active changes on the default branch and immutable archives. Gates verify artifacts, marker coverage and replay; real product CI and independent review remain necessary. The CLI cannot sandbox a model's context, prove approval or prove semantic alignment.

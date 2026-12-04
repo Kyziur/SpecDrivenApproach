@@ -52,7 +52,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
     if (command === 'init') {
       if (args.length > 1) throw new Error('Usage: sdd init [target]');
       const target = resolve(args[0] ?? '.');
-      console.log('Installed ' + install(target) + ' files. Next: npm install --prefix .sdd (in the product); configure .sdd/settings.json.');
+      console.log('Installed ' + install(target) + ' files. Next: npm ci --prefix .sdd (in the product); configure .sdd/settings.json.');
     } else {
       const cli = resolve('.sdd/sdd.ts');
       if (!existsSync(cli)) throw new Error('Run sdd init [target] first, then work from the product root.');
