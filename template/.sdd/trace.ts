@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, lstatSync } from 'node:fs';
 import { join } from 'node:path';
 import { check, requirementId } from './requirements.ts';
 import type { Catalog } from './requirements.ts';
@@ -23,7 +23,7 @@ export function report(root: string, config: Settings, catalog: Catalog, paths: 
     const source = under(path,config.source_paths), test = under(path,config.test_paths);
     if (!source && !test) continue;
     const full = join(root,path);
-    if (!existsSync(full) || !statSync(full).isFile()) continue;
+    if (!existsSync(full) || !lstatSync(full).isFile()) continue;
     const bytes = readFileSync(full);
     if (bytes.includes(0)) continue; // binary assets cannot contain source markers
     const lines = bytes.toString('utf8').split(/\r?\n/);

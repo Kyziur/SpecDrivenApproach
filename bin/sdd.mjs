@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const template = fileURLToPath(new URL('../template/', import.meta.url));
 const START = '<!-- sdd:start -->', END = '<!-- sdd:end -->';
+const normalize = text => text.replaceAll('\r\n', '\n');
 
 function files(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
@@ -19,18 +20,18 @@ export function install(target) {
     if (['.sdd/entry.md', '.sdd/openspec-config.yaml'].includes(rel)) continue;
     const dest = join(target, rel), bytes = readFileSync(source);
     if (existsSync(dest)) {
-      if (rel === '.sdd/settings.json' || readFileSync(dest).equals(bytes)) continue;
+      if (rel === '.sdd/settings.json' || normalize(readFileSync(dest, 'utf8')) === normalize(bytes.toString('utf8'))) continue;
       throw new Error('Existing file differs: ' + dest + '; review and merge manually');
     }
     pending.set(dest, bytes);
   }
   const config = join(target, 'openspec/config.yaml');
   if (!existsSync(config)) pending.set(config, readFileSync(join(template, '.sdd/openspec-config.yaml')));
-  const entry = readFileSync(join(template, '.sdd/entry.md'), 'utf8').trim();
+  const entry = normalize(readFileSync(join(template, '.sdd/entry.md'), 'utf8')).trim();
   for (const rel of ['AGENTS.md', '.github/copilot-instructions.md']) {
     const dest = join(target, rel), old = existsSync(dest) ? readFileSync(dest, 'utf8') : '';
     if (old.includes(START) || old.includes(END)) {
-      if (old.split(START).length !== 2 || old.split(END).length !== 2 || !old.replaceAll('\r\n','\n').includes(entry)) throw new Error('Existing SDD instruction block differs: ' + dest);
+      if (old.split(START).length !== 2 || old.split(END).length !== 2 || !normalize(old).includes(entry)) throw new Error('Existing SDD instruction block differs: ' + dest);
       continue;
     }
     pending.set(dest, Buffer.from((old.trimEnd() + '\n\n' + entry + '\n').trimStart()));
@@ -45,7 +46,7 @@ export function install(target) {
   for (const rel of ['openspec/specs','openspec/changes']) mkdirSync(join(target, rel), {recursive:true});
   return pending.size;
 }
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   try {
     const [command, ...args] = process.argv.slice(2);
     if (command === 'init') {

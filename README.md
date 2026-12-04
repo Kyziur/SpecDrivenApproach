@@ -52,6 +52,7 @@ All commands below use the prefix `node .sdd/sdd.ts` (or `sdd` when the distribu
 | `show LOAN-BR-001` | Exact requirement block with scenarios |
 | `related LOAN-AC-001` | Requirement family and related capability hints |
 | `trace LOAN-BR-001` | Code markers, scenario/test markers and source paths |
+| `next-id LOAN AC` | Suggest next unused ID using current/active/history; not a reservation |
 | `coverage` | Generated mapping report, missing/stale references |
 | `context --change raise-loan-limit` | Relevant canonical/delta paths and IDs |
 | `new raise-loan-limit` | Create one native OpenSpec change |
@@ -74,7 +75,7 @@ The system SHALL reject new loans when the member has five active loans.
 - **THEN** the request is rejected
 ```
 
-Use FR for functional requirements, BR for business rules, NFR for non-functional requirements, AC for scenarios. IDs are local conventions compatible with OpenSpec's heading-based merger, not an upstream native stable-ID feature. Preserve full heading names on modifications; use the native rename operation for title changes where supported. Never reuse IDs.
+Use FR for functional requirements, BR for business rules, NFR for non-functional requirements, AC for scenarios. IDs are local conventions compatible with OpenSpec's heading-based merger, not an upstream native stable-ID feature. Preserve full heading names on modifications; use the native rename operation for title changes where supported. Never reuse IDs. Use `next-id DOMAIN KIND` for a candidate; concurrent branches may pick the same candidate, so revalidate after rebasing.
 
 Use standalone markers near the owning code and the actual test (adapt comment syntax):
 

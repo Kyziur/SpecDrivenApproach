@@ -14,7 +14,7 @@ const VERSION = '2.2.0';
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const ARCHIVE = /^\d{4}-\d{2}-\d{2}-(.+)$/;
 const TASK = /^\s*[-*+]\s+\[([ xX])\]\s+\S/gm;
-const PURPOSE = /^## Purpose\s*\n(.*?)(?=^## |\s*$)/ms;
+const PURPOSE = /^## Purpose[^\S\n]*\n([\s\S]*?)(?=^## |(?![\s\S]))/m;
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (p:string) => readFileSync(p,'utf8');
 const json = (p:string) => JSON.parse(read(p));
@@ -167,6 +167,32 @@ function archiveIds(root:string,archiveNames?:Set<string>) {
   }
   return ids;
 }
+// Read historical headings inside the tool, never load archive/history into agent context.
+function headingIds(text:string) {
+  return [...normalized(text).matchAll(/^[+-]?(?:### Requirement:|#### Scenario:)\s+\[([A-Z0-9-]+)\]/gm)].map(m=>m[1]);
+}
+function historyIds(root:string, revision:string, prefix:string) {
+  // A targeted pickaxe query avoids materializing all history for an individual ID.
+  const pattern='^(### Requirement:|#### Scenario:)[[:space:]]+\\['+prefix;
+  const patch=git(root,'log','--full-history','--format=','--no-ext-diff','--no-renames','-p','-G',pattern,revision,'--','openspec/specs');
+  return new Set(headingIds(patch));
+}
+function knownRetired(root:string, before:Catalog, after:Catalog, revision:string, archiveNames?:Set<string>) {
+  const historical=archiveIds(root,archiveNames);
+  for(const id of after.keys()) if(!before.has(id) && historyIds(root,revision,id+'\\]').has(id)) historical.add(id);
+  return historical;
+}
+export function nextId(root:string, domain:string, kind:string) {
+  check(/^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$/.test(domain),'Domain must use uppercase kebab-case');
+  check(['FR','BR','NFR','AC'].includes(kind),'Kind must be FR, BR, NFR or AC');
+  const prefix=domain+'-'+kind+'-', ids=new Set([...buildCatalog(live(root)).keys(),...archiveIds(root)]);
+  for(const p of changes(root)) for(const delta of deltas(p).values()) for(const id of headingIds(read(delta))) ids.add(id);
+  for(const id of historyIds(root,'HEAD',prefix)) ids.add(id);
+  let max=0;
+  for(const id of ids) if(id.startsWith(prefix)&&/^\d{3,}$/.test(id.slice(prefix.length))) max=Math.max(max,Number(id.slice(prefix.length)));
+  check(Number.isSafeInteger(max+1),'Identifier sequence exceeds safe integer range');
+  return {candidate:prefix+String(max+1).padStart(3,'0'),reserved:false,warning:'Candidate only; add it to the delta and revalidate after rebasing'};
+}
 function traceReport(root:string, catalog:Catalog) {
   return report(root,settings(root),catalog,workingPaths(root));
 }
@@ -201,6 +227,7 @@ function replay(root:string,before:Map<string,string>, source:string,id:string, 
     fromSnapshot(temp,before);
     const prior=buildCatalog(live(temp));
     copyFileSync(join(root,'openspec/config.yaml'),join(temp,'openspec/config.yaml'));
+    for(const cap of manifest(source).read) check(before.has(cap)||deltas(source).has(cap),'Unknown context capability: '+cap);
     const target=join(temp,'openspec/changes',identifier(id));
     mkdirSync(dirname(target),{recursive:true}); cpSync(source,target,{recursive:true});
     const s=nativeStatus(temp,id);
@@ -219,7 +246,7 @@ export function verify(root:string,id:string) {
   ready(p); context(root,[],id);
   let result=new Map<string,string>();
   replay(root,snapshot(root),p,id,(after,prior,next)=>{
-    checkContinuity(prior,next,archiveIds(root));
+    checkContinuity(prior,next,knownRetired(root,prior,next,'HEAD'));
     graph(root,new Set(after.keys()));
     assertTrace(root,next);
     result=after;
@@ -251,7 +278,10 @@ export function status(root:string) {
     if(!file(join(p,'context.json'))) {result.blockers=['Missing context.json'];return result;}
     context(root,[],id);
     if(!c.total) {result.blockers=['No checkable tasks'];return result;}
-    if(c.completed<c.total) return {...result,state:'implementation',allowedNextAction:'implement'};
+    if(c.completed<c.total) {
+      native(root,'validate',id,'--strict');
+      return {...result,state:'implementation',allowedNextAction:'implement'};
+    }
     result.state='verification'; result.allowedNextAction='verify';
     verify(root,id);
     return {...result,state:'ready-to-archive',allowedNextAction:'finish'};
@@ -287,7 +317,7 @@ export function gate(root:string,baseRef:string) {
   const id=identifier(match[1]), source=join(root,prefix,archiveName);
   check(dir(source),'Archive directory missing'); ready(source);
   replay(root,prior,source,id,(after,before,next)=>{
-    checkContinuity(before,next,archiveIds(root,oldNames));
+    checkContinuity(before,next,knownRetired(root,before,next,base,oldNames));
     check(same(after,current),'Living specs do not equal base + archived delta; rebase/reconcile and re-run archive');
   });
 }
@@ -296,7 +326,7 @@ function displayEntry(root:string,e:ReturnType<typeof lookup>) {
   return {...meta,path:rel(root,e.path)};
 }
 function usage() {
-  return 'sdd [--root PATH] status | catalog [query] | context [capability...] [--change id] | search [query] | show ID | related ID | trace ID | coverage | validate | new CHANGE | instructions CHANGE ARTIFACT | verify CHANGE | finish CHANGE | gate --base REF';
+  return 'sdd [--root PATH] status | catalog [query] | context [capability...] [--change id] | search [query] | show ID | related ID | trace ID | next-id DOMAIN KIND | coverage | validate | new CHANGE | instructions CHANGE ARTIFACT | verify CHANGE | finish CHANGE | gate --base REF';
 }
 export function main(argv=process.argv.slice(2)) {
   try {
@@ -317,6 +347,7 @@ export function main(argv=process.argv.slice(2)) {
       case 'show': {const e=lookup(canon(),one());out={...displayEntry(root,e),markdown:e.body};break;}
       case 'related': {const c=canon(),e=lookup(c,one()),family=e.parent??e.id;out={requirements:[...c.values()].filter(x=>x.id!==e.id&&(x.id===family||x.parent===family)).map(x=>displayEntry(root,x)),consider_capabilities:config.related[e.capability]??[]};break;}
       case 'trace': {const c=canon(),e=lookup(c,one()),r=traceReport(root,c);out={...r.rows.get(e.id),requirement:displayEntry(root,e),scenarios:[...c.values()].filter(x=>x.parent===e.id).map(x=>r.rows.get(x.id))};break;}
+      case 'next-id': {check(args.length===2,'Usage: sdd next-id DOMAIN KIND');out=nextId(root,args[0],args[1]);break;}
       case 'coverage': {const r=traceReport(root,canon());out={...r,rows:[...r.rows.values()]};break;}
       case 'validate': {const c=canon();graph(root,new Set(live(root).keys()));assertTrace(root,c);if(c.size)native(root,'validate','--specs','--strict');out={validated:true};break;}
       case 'new': {const id=identifier(one());check(!changes(root).length,'An active change already exists');out={created:id,result:native(root,'new','change',id)};break;}
@@ -329,4 +360,4 @@ export function main(argv=process.argv.slice(2)) {
     console.log(JSON.stringify(out,null,2));return 0;
   } catch(error) {console.error('SDD: '+(error as Error).message);return 1;}
 }
-if(process.argv[1]&&realpathSync(process.argv[1])===fileURLToPath(import.meta.url))process.exitCode=main();
+if(process.argv[1]&&realpathSync(process.argv[1])===realpathSync(fileURLToPath(import.meta.url)))process.exitCode=main();

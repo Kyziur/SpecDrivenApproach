@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
-import { catalog, context, status, verify, finish, gate, native } from '../template/.sdd/sdd.ts';
+import { catalog, context, status, verify, finish, gate, native, nextId } from '../template/.sdd/sdd.ts';
 import { parseSpec, buildCatalog, checkContinuity, search } from '../template/.sdd/requirements.ts';
 import { report } from '../template/.sdd/trace.ts';
 import type { Settings } from '../template/.sdd/trace.ts';
@@ -14,6 +14,12 @@ const ROOT=dirname(dirname(fileURLToPath(import.meta.url)));
 const read=(p:string)=>readFileSync(p,'utf8');
 const roots:string[]=[];
 afterEach(()=>{for(const root of roots.splice(0))rmSync(root,{recursive:true,force:true});});
+function runProductTests(root:string) {
+  // node:test sets NODE_TEST_CONTEXT in its worker; nested test runner must not inherit it.
+  const env={...process.env};delete env.NODE_TEST_CONTEXT;
+  const output=execFileSync(process.execPath,['--test','tests/library.test.mjs'],{cwd:root,encoding:'utf8',env});
+  assert.match(output,/# tests 3\b/);assert.match(output,/# pass 3\b/);assert.match(output,/# fail 0\b/);
+}
 const config:Settings={version:2,source_paths:['src/'],test_paths:['tests/'],product_paths:[],related:{},manual:{}};
 function scratch(){
   const temp=mkdtempSync(join(tmpdir(),'sdd-test-')); roots.push(temp);return temp;
@@ -41,7 +47,7 @@ function fixture(){
     const src=join(root,'src/library.mjs'),test=join(root,'tests/library.test.mjs');
     writeFileSync(src,read(src).replace('MAX_LOANS = 3','MAX_LOANS = 5'));
     writeFileSync(test,read(test).replace('canBorrow(3)','canBorrow(5)').replace('canBorrow(2)','canBorrow(4)'));
-    execFileSync(process.execPath,['--test','tests/library.test.mjs'],{cwd:root,encoding:'utf8'});
+    runProductTests(root);
   };
   const canon=()=>buildCatalog(new Map([['loan-policy',spec],['notifications',notify]]));
   return {temp,root,cfg,change,spec,notify,install,git,commit,baseline,ready,implement,canon};
@@ -49,6 +55,12 @@ function fixture(){
 test('installer is idempotent and preserves project settings and instructions',()=>{
   const f=fixture();assert.match(f.install(),/Installed 0 files/);assert.deepEqual(JSON.parse(read(f.cfg)),config);
   assert.match(read(join(f.root,'AGENTS.md')),/sdd:start/);
+});
+test('installer is idempotent with CRLF-managed instructions',()=>{
+  const f=fixture();
+  const path=join(f.root,'AGENTS.md');
+  writeFileSync(path,read(path).replace(/\r?\n/g,'\r\n'));
+  assert.match(f.install(),/Installed 0 files/);
 });
 test('installer refuses conflicts before writing other files',()=>{
   const root=scratch();mkdirSync(join(root,'.sdd'));writeFileSync(join(root,'.sdd/sdd.ts'),'other');
@@ -88,6 +100,18 @@ test('continuity rejects reuse and reparenting',()=>{
   const f=fixture(),before=f.canon(),after=f.canon(),ac=after.get('LOAN-AC-001')!;
   after.set(ac.id,{...ac,parent:'NOTIFY-FR-001'});assert.throws(()=>checkContinuity(before,after),/changed identity/);
   assert.throws(()=>checkContinuity(new Map(),before,new Set(['LOAN-BR-001'])),/Retired ID/);
+});
+test('next ID uses current, active and historical IDs without reserving them',()=>{
+  const f=fixture();f.baseline();
+  assert.equal(nextId(f.root,'LOAN','AC').candidate,'LOAN-AC-003');
+  const delta=join(f.change,'specs/loan-policy/spec.md');
+  writeFileSync(delta,read(delta)+'\n#### Scenario: [LOAN-AC-009] New criterion\n- **WHEN** a request arrives\n- **THEN** it is evaluated\n');
+  assert.equal(nextId(f.root,'LOAN','AC').candidate,'LOAN-AC-010');
+  const original=read(f.spec);
+  writeFileSync(f.spec,original+'\n#### Scenario: [LOAN-AC-015] Historical criterion\n- **WHEN** a request arrives\n- **THEN** it is evaluated\n');
+  f.git('add','openspec/specs/loan-policy/spec.md');f.git('commit','-m','historical fixture');
+  writeFileSync(f.spec,original);f.git('add','openspec/specs/loan-policy/spec.md');f.git('commit','-m','retire fixture');
+  const next=nextId(f.root,'LOAN','AC');assert.equal(next.candidate,'LOAN-AC-016');assert.equal(next.reserved,false);
 });
 test('traceability detects missing, stale, wrong-role and malformed references',()=>{
   const f=fixture(),src=join(f.root,'src/library.mjs'),tests=join(f.root,'tests/library.test.mjs');
@@ -147,7 +171,7 @@ test('behavior-neutral native skip_specs change can be delivered without fake re
   writeFileSync(join(p,'tasks.md'),'## 1. Cleanup\n\n- [x] 1.1 Clarify a comment and verify tests.\n');
   writeFileSync(join(p,'context.json'),'{"read":["loan-policy"]}\n');writeFileSync(join(p,'verification.md'),'Fixture evidence: product tests executed.\n');
   const src=join(f.root,'src/library.mjs');writeFileSync(src,read(src)+'\n// Internal note.\n');
-  execFileSync(process.execPath,['--test','tests/library.test.mjs'],{cwd:f.root});
+  runProductTests(f.root);
   const original=read(f.spec);finish(f.root,'internal-cleanup');assert.equal(read(f.spec),original);
   f.commit('neutral cleanup');gate(f.root,'main');
 });

@@ -17,6 +17,14 @@ jobs:
         with:
           node-version: '22.20.0'
       - run: npm install
+      - name: Dependency audit (report)
+        run: npm audit --json
+        continue-on-error: true
+      - name: Capture generated lockfiles for review
+        if: runner.os == 'Linux'
+        run: |
+          npm install --package-lock-only --prefix template/.sdd
+          node -e "for (const p of ['package-lock.json','template/.sdd/package-lock.json']) { console.log('LOCK_BEGIN:'+p); console.log(JSON.stringify(require('./'+p),null,2)); console.log('LOCK_END:'+p); }"
       - run: npm run typecheck
       - run: npm test
       - run: npm pack --dry-run
