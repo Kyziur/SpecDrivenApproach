@@ -1,5 +1,8 @@
 {
-  "version": 1,
+  "version": 2,
+  "source_paths": [],
+  "test_paths": [],
   "product_paths": [],
-  "related": {}
+  "related": {},
+  "manual": {}
 }

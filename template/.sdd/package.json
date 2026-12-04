@@ -1,0 +1,14 @@
+{
+  "name": "product-sdd-local",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "dependencies": {
+    "@fission-ai/openspec": "2.2.0"
+  },
+  "scripts": {
+    "sdd": "node sdd.ts"
+  }
+}

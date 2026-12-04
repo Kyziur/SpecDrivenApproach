@@ -1,0 +1,30 @@
+{
+  "name": "spec-driven-approach",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "bin": {
+    "sdd": "bin/sdd.mjs"
+  },
+  "files": [
+    "bin",
+    "template",
+    "README.md",
+    "docs"
+  ],
+  "scripts": {
+    "test": "node --test tests/sdd.test.ts",
+    "typecheck": "tsc --noEmit",
+    "init": "node bin/sdd.mjs init"
+  },
+  "dependencies": {
+    "@fission-ai/openspec": "2.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.0",
+    "typescript": "5.9.3"
+  }
+}

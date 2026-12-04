@@ -2,17 +2,17 @@
 
 ## Purpose
 
-Defines how many concurrent book loans a library member can hold and how excess borrowing is rejected.
+Defines concurrent book loan limits and borrowing eligibility.
 
 ## Requirements
 
-### Requirement: Concurrent loan limit
+### Requirement: [LOAN-BR-001] Concurrent loan limit
 The system SHALL reject new loans when a member already has three active loans.
 
-#### Scenario: Member reaches the limit
+#### Scenario: [LOAN-AC-001] Member reaches the limit
 - **WHEN** a member with three active loans requests another loan
 - **THEN** the request is rejected
 
-#### Scenario: Member below the limit
+#### Scenario: [LOAN-AC-002] Member below the limit
 - **WHEN** a member with two active loans requests another loan
 - **THEN** the request is accepted

@@ -4,8 +4,10 @@ rules:
     - Reuse durable capability IDs; do not create capabilities for tickets or internal refactors.
     - Read relevant living specs and distinguish existing behavior from proposed changes.
   specs:
+    - Use stable IDs in full requirement and scenario headings, e.g. [LOAN-BR-001] and [LOAN-AC-001].
+    - Requirements use FR, BR or NFR; scenarios use AC. Preserve ID and full heading when modifying; use native RENAMED for title changes.
     - Describe observable contracts, not implementation details; keep each requirement cohesive.
-    - Use full requirement blocks for MODIFIED and stable requirement names.
+    - Use full requirement blocks for MODIFIED and preserve unaffected scenarios.
   tasks:
-    - Include executable verification and update checkboxes only after completing the work.
+    - Include executable verification and trace markers; update checkboxes only after completing the work.
     - Do not mix future work into the current delivery.
