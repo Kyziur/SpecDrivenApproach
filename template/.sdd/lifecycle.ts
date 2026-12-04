@@ -4,7 +4,7 @@ import {
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  read, json, identifier, settings, scope, requireConfigured, file, dir, live, changes, archives,
+  json, identifier, settings, scope, requireConfigured, file, dir, live, changes, archives,
   deltas, changeDir, projectConfig, metadata, saveMetadata, copyConfig, native, nativeStatus,
   nativeProgress, validatedCatalog, snapshot, same, fromSnapshot, commitSpecs, git, resolveCommit,
   requireFullHistory, rootCheck, workingPaths, dirty, diffPaths, extractTree, temp, digestTree,

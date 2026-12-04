@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import {
   archives, deltas, read, changes, git, requireFullHistory, commitSpecs,
-  temp, fromSnapshot, identifier,
+  temp, fromSnapshot,
 } from './core.ts';
 import { buildCatalog, headingIds, check, deltaOperations } from './requirements.ts';
 import type { Catalog } from './requirements.ts';
