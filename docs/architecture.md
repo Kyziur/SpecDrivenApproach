@@ -39,7 +39,7 @@ Verify operates on the working tree: native strict validation, native progress (
 
 Gate operates on exact committed Git blobs of the base and head. No checkout filters, ignored local files or PR code participate. It uses base-owned policy and config, rejects mixed policy/product edits, requires an up-to-date base, replays the archived delta in an isolated temp directory and checks exact canonical equality plus traceability ratchet. The separate evidence job runs product tests on the clean head. An authorized policy PR may update the rules only after independent review. Historical archives are immutable.
 
-Reconcile previews a replay on the updated base and optionally applies only the expected canonicals on a clean committed branch. Same-ID conflicts are never overwritten silently: restore/reopen the change on the feature branch, resolve delta against the new baseline, explicitly rebind, then verify and archive again. Review the resulting diff. No automatic rollback of unrelated working files.
+Reconcile previews a replay on the updated base and optionally applies only the expected canonicals on a clean committed branch. Same-ID conflicts are never overwritten silently: use reconcile --base REF --reopen (preview) and --reopen --apply on the clean feature branch, resolve delta/tasks against the restored current baseline, explicitly rebind, then verify and archive again. Review the resulting diff. No automatic rollback of unrelated working files.
 
 ## Trust boundaries and limitations
 

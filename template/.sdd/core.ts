@@ -1,6 +1,6 @@
 import {
   existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, writeFileSync,
-  mkdtempSync, rmSync, realpathSync, copyFileSync,
+  mkdtempSync, rmSync, copyFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { parse, stringify } from 'yaml';
-import { check, normalized, buildCatalog, checkNativeCatalog, visibleLines } from './requirements.ts';
+import { check, normalized, buildCatalog, checkNativeCatalog, visibleLines, references } from './requirements.ts';
 import { under } from './trace.ts';
 import type { Settings } from './trace.ts';
 import type { Catalog } from './requirements.ts';
@@ -176,7 +176,8 @@ export function requireFullHistory(root: string) {
 }
 
 export function rootCheck(root: string) {
-  check(realpathSync(root) === realpathSync(git(root, 'rev-parse', '--show-toplevel').trim()),
+  check(git(root, 'rev-parse', '--is-inside-work-tree').trim() === 'true' &&
+    git(root, 'rev-parse', '--show-prefix').trim() === '',
     'Run from the product Git repository root');
 }
 
@@ -279,6 +280,9 @@ export function nativeProgress(root: string, id: string): { total: number; compl
 export function validatedCatalog(root: string): Catalog {
   const specs = live(root);
   const catalog = buildCatalog(specs);
+  for (const entry of catalog.values()) {
+    for (const id of references(entry.body)) check(catalog.has(id), 'Stale specification reference: ' + entry.id + ' -> ' + id);
+  }
   if (specs.size) {
     native(root, 'validate', '--specs', '--strict');
     for (const capability of specs.keys()) {

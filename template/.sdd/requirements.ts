@@ -172,9 +172,14 @@ export function lookup(catalog: Catalog, id: string): Entry {
 export function search(catalog: Catalog, query: string, limit = 20) {
   const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
   const hits = [...catalog.values()].map(entry => {
-    const head = (entry.id + ' ' + entry.title + ' ' + entry.capability).toLowerCase();
+    const title = entry.title.toLowerCase();
+    const id = entry.id.toLowerCase();
+    const capability = entry.capability.toLowerCase();
     const body = entry.body.toLowerCase();
-    const score = terms.reduce((sum, term) => sum + (head.includes(term) ? 3 : body.includes(term) ? 1 : 0), 0);
+    const exact = query.trim().toLowerCase();
+    const score = terms.reduce((sum, term) =>
+      sum + (id === term ? 10 : title.includes(term) ? 5 : id.includes(term) || capability.includes(term) ? 2 : body.includes(term) ? 1 : 0),
+    0) + (exact && title.includes(exact) ? 8 : 0);
     return { entry, score };
   }).filter(hit => hit.score > 0 || !terms.length)
     .sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id));
@@ -190,9 +195,24 @@ export function search(catalog: Catalog, query: string, limit = 20) {
 /** History uses real file snapshots and the same fence/heading recognition, not patch fragments. */
 export function headingIds(source: string): Set<string> {
   const ids = new Set<string>();
+  let section = '';
+  let parent = false;
   for (const { text } of visibleLines(source)) {
-    const match = text.match(/^(?:###\s*Requirement:|####\s*Scenario:)\s*\[([A-Z0-9-]+)\]/i);
-    if (match && ID.test(match[1])) ids.add(match[1]);
+    const top = text.match(/^##\s+(.+)$/);
+    if (top) {
+      section = headingTitle(top[1]).toUpperCase();
+      parent = false;
+      continue;
+    }
+    if (!['REQUIREMENTS', 'ADDED REQUIREMENTS', 'MODIFIED REQUIREMENTS', 'REMOVED REQUIREMENTS'].includes(section)) continue;
+    if (/^###\s/.test(text)) {
+      parent = false;
+      const match = text.match(REQUIREMENT);
+      if (match && ID.test(match[1])) { ids.add(match[1]); parent = true; }
+    } else if (parent) {
+      const match = text.match(SCENARIO);
+      if (match && ID.test(match[1])) ids.add(match[1]);
+    }
   }
   return ids;
 }

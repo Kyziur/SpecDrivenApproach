@@ -38,7 +38,9 @@ export function parseReport(xml: string): TestResult[] {
       check(!current, 'Nested JUnit testcase');
       const testName = attr(tag, 'name');
       check(testName, 'JUnit testcase missing name');
-      current = { name: testName, ids: ids(testName + ' ' + attr(tag, 'classname')), outcome: 'passed' };
+      const status = attr(tag, 'status').toLowerCase();
+      current = { name: testName, ids: ids(testName + ' ' + attr(tag, 'classname')),
+        outcome: ['notrun', 'disabled', 'skipped', 'notexecuted'].includes(status) ? 'skipped' : 'passed' };
     } else if (current && (name === 'failure' || name === 'error')) {
       current.outcome = 'failed';
     } else if (current && name === 'skipped' && current.outcome !== 'failed') {
@@ -96,7 +98,10 @@ export function manualRecords(value: unknown, catalog: Catalog, changed: Set<str
     check(entry && typeof entry.reason === 'string' && entry.reason.trim().length >= 10 &&
       typeof entry.procedure === 'string' && entry.procedure.trim().length >= 10 &&
       typeof entry.performed_by === 'string' && entry.performed_by.trim().length >= 3 &&
-      typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date) && entry.result === 'passed',
+      typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date) &&
+      Number.isFinite(Date.parse(entry.date + 'T00:00:00Z')) &&
+      new Date(entry.date + 'T00:00:00Z').toISOString().slice(0, 10) === entry.date &&
+      entry.date <= new Date().toISOString().slice(0, 10) && entry.result === 'passed',
       'Manual AC requires reason, performed procedure, actor, date and result: ' + id);
     result.set(id, entry);
   }

@@ -138,7 +138,7 @@ function usage() {
     '  new CHANGE [--base REF] | bind CHANGE --base REF [--rebind]',
     '  instructions CHANGE ARTIFACT | verify CHANGE | finish CHANGE',
     '  gate --base REF [--head REF] [--proposal] | evidence --base REF',
-    '  reconcile --base REF [--apply]',
+    '  reconcile --base REF [--apply] [--reopen]',
   ].join('\n');
 }
 
@@ -154,7 +154,7 @@ export function main(argv = process.argv.slice(2)) {
         root: { type: 'string' }, change: { type: 'string' }, base: { type: 'string' },
         head: { type: 'string' }, limit: { type: 'string' }, capability: { type: 'string' },
         id: { type: 'string' }, proposal: { type: 'boolean' }, apply: { type: 'boolean' },
-        rebind: { type: 'boolean' },
+        rebind: { type: 'boolean' }, reopen: { type: 'boolean' },
       },
     });
     const root = resolve(values.root ?? '.');
@@ -272,7 +272,7 @@ export function main(argv = process.argv.slice(2)) {
         out = evidence(root, base());
         break;
       case 'reconcile':
-        out = reconcile(root, base(), values.apply);
+        out = reconcile(root, base(), values.apply, values.reopen);
         break;
       default:
         throw new Error(usage());

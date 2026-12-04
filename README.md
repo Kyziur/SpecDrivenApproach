@@ -52,7 +52,7 @@ Prefix commands with `node .sdd/sdd.ts` from the product root, or use the instal
 | `verify CHANGE`, `finish CHANGE` | Native archive preview, actual test execution, then archive |
 | `gate --base main` | Independent structural check of committed Git trees |
 | `evidence --base main` | Run product tests and verify fresh results for the committed head |
-| `reconcile --base main` | Preview safe canonical reconciliation; use --apply after review |
+| `reconcile --base main` | Preview safe canonical reconciliation; use --apply after review or --reopen for a conflicting delivery |
 | `validate`, `activate` | Check baseline and enable workflows explicitly |
 
 ## Requirements and traceability

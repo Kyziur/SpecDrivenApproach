@@ -3,7 +3,7 @@ import { test, afterEach } from 'node:test';
 import { mkdtempSync, rmSync, cpSync, readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { catalog, context } from '../template/.sdd/sdd.ts';
 import { settings, native, nativeJson, validatedCatalog, git, metadata, saveMetadata } from '../template/.sdd/core.ts';
@@ -396,4 +396,114 @@ test('bootstrap validates a legacy baseline before explicit workflow activation'
   assert.match(structure, /--head "\$HEAD_SHA"/);
   assert.match(structure, /statuses: write/);
   assert(!structure.includes('checkout@v4\n        with:\n          ref: \${{ github.event.pull_request.head.sha }}'));
+});
+
+test('effective config.yml is preserved through native instructions and replay', () => {
+  const f = fixture();
+  const yaml = join(f.root, 'openspec/config.yaml');
+  renameSync(yaml, join(f.root, 'openspec/config.yml'));
+  writeFileSync(join(f.root, 'openspec/config.yml'), read(join(f.root, 'openspec/config.yml')) + '\ncontext: Existing product context sentinel.\n');
+  install(f.root);
+  assert(!existsSync(yaml));
+  f.baseline();
+  const instructions = nativeJson(f.root, 'instructions', 'apply', '--change', 'raise-loan-limit');
+  assert.match(JSON.stringify(instructions), /Existing product context sentinel/);
+  f.implement();
+  f.ready();
+  finish(f.root, 'raise-loan-limit');
+  f.commit('deliver with config.yml');
+  assert.equal(gate(f.root, 'main').classification, 'delivery');
+});
+
+test('a concurrent branch cannot overwrite an existing same-ID requirement edit', () => {
+  const f = fixture();
+  f.baseline();
+  f.implement();
+  f.ready();
+  finish(f.root, 'raise-loan-limit');
+  f.commit('feature B: loan limit five');
+  const branchB = f.command('rev-parse', 'HEAD');
+  const archive = f.command('ls-tree', '-r', '--name-only', 'HEAD', '--', 'openspec/changes/archive')
+    .split('\n').find(p => p.endsWith('/.openspec.yaml'))!.split('/').slice(0, 4).join('/');
+  f.command('checkout', '-b', 'feature-a', 'main');
+  // Simulate A's independent completed native change from the original baseline.
+  const path = join(f.root, 'openspec/changes/limit-four');
+  mkdirSync(path, { recursive: true });
+  for (const name of ['proposal.md', 'design.md', 'tasks.md', '.openspec.yaml', 'specs']) {
+    f.command('checkout', branchB, '--', archive + '/' + name);
+    const restored = join(f.root, archive, name);
+    cpSync(restored, join(path, name), { recursive: true });
+  }
+  f.command('restore', '--staged', '--', archive);
+  rmSync(join(f.root, archive), { recursive: true });
+  saveMetadata(path, { ...metadata(path), 'x-sdd-id': 'limit-four' });
+  const delta = join(path, 'specs/loan-policy/spec.md');
+  writeFileSync(delta, read(delta).replaceAll('five', 'four').replace(/member with four active loans requests another loan\n- \*\*THEN\*\* the request is accepted/, 'member with three active loans requests another loan\n- **THEN** the request is accepted'));
+  f.implement(4);
+  finish(f.root, 'limit-four');
+  f.commit('feature A: loan limit four');
+  f.command('branch', '-f', 'main', 'HEAD');
+  f.command('checkout', 'feature');
+  // A merge which accidentally retains B's old canonical result and archives A's history.
+  f.command('merge', '--no-commit', '--no-ff', 'main', '-s', 'ours');
+  f.command('checkout', 'main', '--', 'openspec/changes/archive');
+  // Restore B's new archive as well (checkout of a directory can remove missing paths).
+  f.command('checkout', branchB, '--', archive);
+  f.commit('simulate stale merged delivery');
+  assert.throws(() => gate(f.root, 'main'), /Concurrent requirement conflict/);
+  assert.throws(() => reconcile(f.root, 'main'), /Concurrent requirement conflict/);
+  const reopened = reconcile(f.root, 'main', false, true);
+  assert.equal(reopened.reopened, 'raise-loan-limit');
+  reconcile(f.root, 'main', true, true);
+  assert(existsSync(f.change));
+  assert.match(read(f.spec), /four active loans/);
+});
+
+test('native capability move and retirement preserve stable IDs and update Purpose', () => {
+  const f = fixture();
+  f.baseline();
+  const path = completedNeutral(f, 'move-notifications');
+  const data = metadata(path);
+  delete data.skip_specs;
+  saveMetadata(path, { ...data, retire_capabilities: true,
+    'x-sdd-purpose': { 'loan-policy': 'Defines only borrowing eligibility and concurrent loan limits.' } });
+  writeFileSync(join(path, 'proposal.md'), '## Why\n\nMove reminder responsibility to a dedicated capability.\n\n## What Changes\n\nMove the existing reminder contract without behavior change.\n\n## Capabilities\n\n### New Capabilities\n\n- reminder-delivery: Existing reminder contract.\n\n### Modified Capabilities\n\n- notifications: Retire the old capability.\n\n## Impact\n\nSpecification ownership only.\n');
+  const removed = join(path, 'specs/notifications');
+  const added = join(path, 'specs/reminder-delivery');
+  mkdirSync(removed, { recursive: true });
+  mkdirSync(added, { recursive: true });
+  writeFileSync(join(removed, 'spec.md'), '## REMOVED Requirements\n\n### Requirement: [NOTIFY-FR-001] Overdue reminder\n**Reason**: Move the existing requirement to reminder-delivery.\n**Migration**: Preserve all requirement and scenario IDs in reminder-delivery.\n');
+  const block = read(f.notify).split('## Requirements\n')[1];
+  writeFileSync(join(added, 'spec.md'), '## Purpose\n\nDefines delivery of overdue reminder notifications.\n\n## ADDED Requirements\n' + block);
+  finish(f.root, 'move-notifications');
+  assert(!existsSync(f.notify));
+  assert.match(read(join(f.root, 'openspec/specs/reminder-delivery/spec.md')), /NOTIFY-AC-001/);
+  assert.match(read(f.spec), /Defines only borrowing eligibility/);
+  f.commit('move and retire capability');
+  assert.equal(gate(f.root, 'main').classification, 'delivery');
+});
+
+test('ignored local task file cannot repair a broken committed archive', () => {
+  const f = fixture();
+  f.baseline();
+  f.implement();
+  f.ready();
+  const result = finish(f.root, 'raise-loan-limit');
+  f.commit('deliver');
+  const path = 'openspec/changes/archive/' + result.archived + '/tasks.md';
+  const original = read(join(f.root, path));
+  f.command('rm', path);
+  f.commit('remove archived tasks');
+  writeFileSync(join(f.root, '.git/info/exclude'), '/' + path + '\n');
+  writeFileSync(join(f.root, path), original);
+  assert.throws(() => gate(f.root, 'main'), /artifacts incomplete|task tracking|Native tasks/);
+});
+
+test('shallow history is not treated as complete historical identity evidence', () => {
+  const f = fixture();
+  f.baseline();
+  const shallow = join(f.temp, 'shallow');
+  const url = pathToFileURL(f.root).href;
+  git(f.temp, 'clone', '--depth', '1', '--branch', 'main', url, shallow);
+  assert.throws(() => nextId(shallow, 'LOAN', 'AC'), /Incomplete Git history/);
 });

@@ -1,5 +1,5 @@
 import {
-  existsSync, mkdirSync, cpSync, rmSync, rmdirSync, readFileSync, writeFileSync, lstatSync,
+  existsSync, mkdirSync, cpSync, rmSync, rmdirSync, renameSync, readFileSync, writeFileSync, lstatSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -229,6 +229,12 @@ function runEvidence(root: string, config: Settings, assessment: Assessment) {
     linked: evidence.linked.size,
     executed: evidence.executed.size,
     passed: evidence.passed.size,
+    outcomes: {
+      linked: bounded([...evidence.linked].sort()),
+      executed: bounded([...evidence.executed].sort()),
+      passed: bounded([...evidence.passed].sort()),
+      skippedOnly: bounded([...evidence.linked].filter(id => !evidence.executed.has(id)).sort()),
+    },
     required: assessment.required.size,
     manualReviewRequired: bounded(evidence.manualReviewRequired),
   };
@@ -277,13 +283,14 @@ export function verify(root: string, id: string) {
   const evidence = runEvidence(root, config, assessment);
   check(fingerprint === workingFingerprint(root, config), 'Product tests changed delivery inputs; inspect diff before continuing');
   check(digestTree(source) === digest, 'Change artifacts modified during verification');
-  return { expected: result.after, digest, evidence, head };
+  return { expected: result.after, digest, evidence, head, fingerprint };
 }
 
 export function finish(root: string, id: string) {
   const checked = verify(root, id);
   const source = changeDir(root, id);
-  check(resolveCommit(root, 'HEAD') === checked.head && digestTree(source) === checked.digest,
+  check(resolveCommit(root, 'HEAD') === checked.head && digestTree(source) === checked.digest &&
+    workingFingerprint(root, settings(root)) === checked.fingerprint,
     'Delivery inputs changed after verification');
   const old = new Set(archives(root).map(nameOf));
   native(root, 'archive', id, '--yes');
@@ -319,10 +326,10 @@ function trustedConfig(root: string, base: string): Settings {
 }
 
 function classifyDirect(root: string, head: string): string | undefined {
-  const message = git(root, 'show', '-s', '--format=%B', head);
-  const trailers = message.match(/^SDD-Skip:\s*(.+)$/gm) ?? [];
+  const trailers = git(root, 'show', '-s', '--format=%(trailers:key=SDD-Skip,valueonly,unfold)', head)
+    .trim().split(/\r?\n/).filter(Boolean);
   if (trailers.length !== 1) return undefined;
-  const reason = trailers[0].replace(/^SDD-Skip:\s*/, '').trim();
+  const reason = trailers[0].trim();
   return reason.length >= 12 ? reason : undefined;
 }
 
@@ -353,6 +360,11 @@ export function gateAssessment(root: string, baseRef: string, headRef = 'HEAD', 
     extractTree(root, base, baseRoot, p => selectedInputs(config, p));
     extractTree(root, head, headRoot, p => selectedInputs(config, p));
     projectConfig(baseRoot);
+    if (policyEdited) {
+      // Candidate policy is data: reject an obviously invalid next baseline, without executing its code.
+      requireConfigured(settings(headRoot));
+      projectConfig(headRoot);
+    }
     // Evaluate only base-owned OpenSpec config. Never load PR config or local schemas.
     for (const path of ['openspec/config.yaml', 'openspec/config.yml']) {
       if (existsSync(join(headRoot, path))) rmSync(join(headRoot, path));
@@ -388,6 +400,8 @@ export function gateAssessment(root: string, baseRef: string, headRef = 'HEAD', 
     const source = join(headRoot, ARCHIVE_PREFIX, archiveName);
     check(dir(source), 'Missing new archive directory');
     const id = changeId(source);
+    check(!archives(baseRoot).some(p => nameOf(p) === id || nameOf(p).endsWith('-' + id) ||
+      (file(join(p, '.openspec.yaml')) && metadata(p)['x-sdd-id'] === id)), 'Change ID already archived: ' + id);
     check(archiveName === id || archiveName.endsWith('-' + id), 'Native archive directory does not match change ID');
     const result = replay(baseRoot, prior, source, id);
     const changed = integrity(root, base, baseRoot, source, result);
@@ -422,7 +436,7 @@ export function evidence(root: string, baseRef: string) {
   return { head, classification: assessment.classification, ...result };
 }
 
-export function reconcile(root: string, baseRef: string, apply = false) {
+export function reconcile(root: string, baseRef: string, apply = false, reopen = false) {
   rootCheck(root);
   requireFullHistory(root);
   check(!dirty(root), 'Reconcile requires clean committed branch; resolve Git conflicts first');
@@ -437,34 +451,49 @@ export function reconcile(root: string, baseRef: string, apply = false) {
   const source = join(root, ARCHIVE_PREFIX, name);
   const id = changeId(source);
   const before = commitSpecs(root, base);
+  if (reopen) {
+    const current = snapshot(root);
+    const changed = canonicalDifferences(current, before);
+    if (apply) {
+      const active = join(root, 'openspec/changes', id);
+      check(!existsSync(active), 'Active change already exists');
+      renameSync(source, active);
+      writeCanonicalChanges(root, before, changed);
+    }
+    return {
+      changed, applied: apply, reopened: id,
+      next: apply ? 'refresh delta/tasks against baseline, review and bind --rebind' : 'inspect; rerun --reopen --apply if expected',
+    };
+  }
   return temp('sdd-reconcile-base-', baseRoot => {
     const config = trustedConfig(root, base);
     extractTree(root, base, baseRoot, p => selectedInputs(config, p));
     const result = replay(baseRoot, before, source, id);
     integrity(root, base, baseRoot, source, result);
-    const current = snapshot(root);
-    const changed = [...new Set([...current.keys(), ...result.after.keys()])]
-      .filter(cap => current.get(cap) !== result.after.get(cap));
-    if (apply) {
-      // Only write native replay's actual changed capability files, on a clean branch.
-      for (const cap of changed) {
-        const path = join(root, 'openspec/specs', cap, 'spec.md');
-        const text = result.after.get(cap);
-        if (text === undefined) {
-          if (file(path)) rmSync(path);
-          const directory = dirname(path);
-          if (existsSync(directory) && !existsSync(join(directory, 'spec.md'))) {
-            // Remove an empty directory only; never remove extra product files.
-            try { rmdirSync(directory); } catch { /* leave other files untouched */ }
-          }
-        } else {
-          mkdirSync(dirname(path), { recursive: true });
-          writeFileSync(path, text, 'utf8');
-        }
-      }
-    }
+    const changed = canonicalDifferences(snapshot(root), result.after);
+    if (apply) writeCanonicalChanges(root, result.after, changed);
     return { changed, applied: apply, next: apply ? 'review, commit and gate' : 'inspect; rerun --apply if expected' };
   });
+}
+
+function canonicalDifferences(current: Snapshot, expected: Snapshot): string[] {
+  return [...new Set([...current.keys(), ...expected.keys()])]
+    .filter(cap => current.get(cap) !== expected.get(cap)).sort();
+}
+
+function writeCanonicalChanges(root: string, expected: Snapshot, changed: string[]) {
+  // A clean branch and a single new delivery are required by the caller.
+  for (const cap of changed) {
+    const path = join(root, 'openspec/specs', cap, 'spec.md');
+    const text = expected.get(cap);
+    if (text === undefined) {
+      if (file(path)) rmSync(path);
+      if (dir(dirname(path))) rmdirSync(dirname(path));
+    } else {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text, 'utf8');
+    }
+  }
 }
 
 export function status(root: string, baseRef?: string) {
@@ -472,6 +501,8 @@ export function status(root: string, baseRef?: string) {
   if (!scope(config).length) {
     return { state: 'unconfigured', allowedNextAction: 'configure-and-activate', blockers: ['Configure product paths'] };
   }
+  rootCheck(root);
+  projectConfig(root);
   const active = changes(root);
   if (active.length > 1) return { state: 'blocked', allowedNextAction: 'resolve-active-changes', blockers: ['Multiple active changes'] };
   if (!active.length) {
@@ -481,8 +512,13 @@ export function status(root: string, baseRef?: string) {
       try { resolveCommit(root, ref); return true; } catch { return false; }
     });
     if (base) {
-      const changed = archiveNames(diffPaths(root, git(root, 'merge-base', resolveCommit(root, base), 'HEAD').trim()));
-      if (changed.size) return { state: 'commit-and-gate', allowedNextAction: 'gate --base ' + base, blockers: [] };
+      const baseSha = resolveCommit(root, base);
+      const common = git(root, 'merge-base', baseSha, 'HEAD').trim();
+      const diff = diffPaths(root, common);
+      if (diff.some(p => under(p, scope(config)) || p.startsWith(ARCHIVE_PREFIX))) {
+        if (baseSha !== common) return { state: 'rebase-required', allowedNextAction: 'rebase and reconcile', blockers: ['Target baseline advanced'] };
+        return { state: 'commit-and-gate', allowedNextAction: 'gate --base ' + base, blockers: [] };
+      }
     }
     return { state: 'idle', allowedNextAction: 'discover', blockers: [] };
   }
