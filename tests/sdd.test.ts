@@ -453,6 +453,7 @@ test('a concurrent branch cannot overwrite an existing same-ID requirement edit'
   assert.throws(() => gate(f.root, 'main'), /Concurrent requirement conflict/);
   assert.throws(() => reconcile(f.root, 'main'), /Concurrent requirement conflict/);
   const reopened = reconcile(f.root, 'main', false, true);
+  assert('reopened' in reopened);
   assert.equal(reopened.reopened, 'raise-loan-limit');
   reconcile(f.root, 'main', true, true);
   assert(existsSync(f.change));

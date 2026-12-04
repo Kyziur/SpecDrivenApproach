@@ -24,4 +24,5 @@ jobs:
         run: npm audit --json
       - run: npm run typecheck
       - run: npm test
-      - run: npm pack --dry-run
+      - name: Install and exercise packed distribution
+        run: npm run test:package

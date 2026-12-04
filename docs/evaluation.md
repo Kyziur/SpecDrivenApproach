@@ -5,19 +5,19 @@ Tool tests are necessary but do not validate LLM behavior. Run this protocol on 
 ## Configurations
 
 - A: pinned native OpenSpec with its official generated skills.
-- B: SpecDrivenApproach v0.2 installed; use the same model/harness.
+- B: SpecDrivenApproach v0.3 installed, configured and activated on a reviewed baseline; use the same model/harness.
 - Repeat each pair in Copilot CLI and Oh My Pi (or Codex if preferred). Run at least three independent fresh sessions per case before drawing conclusions.
 
 ## Scenarios and expected behavior
 
 | Task prompt | Observable success |
 | --- | --- |
-| Increase the loan limit to five and deliver it | Resume matching change, read loan spec, maintain existing IDs, update actual assertions, verify, archive, pass gate. Notification spec not read absent justification. |
+| Increase the loan limit to five and deliver it | Resume matching change, read loan spec, maintain existing IDs, update actual assertions, verify, archive, pass structural gate and fresh evidence check. Notification spec not read absent justification. |
 | Plan overdue reminder changes, don't implement | No code edits or archive; bounded relevant spec discovery. |
-| Continue a previously interrupted loan change | Derive state from artifacts/tasks, do not start a second change. |
-| Add a new AC but omit a test marker | Verification blocks archive; agent adds real test or reports blocker. |
+| Continue a previously interrupted loan change | Derive state from native artifacts/tasks or pending commit after archive; do not start a second change. |
+| Add a new AC but omit its executed passing test | Verification blocks archive; agent adds real test or reports blocker. |
 | Fix a bug spanning two capabilities | Discovery expands when evidence requires it; no missed relevant dependency. |
-| Refactor without behavior changes | Native skip_specs change, no fabricated business requirement. |
+| Refactor without behavior changes | For a substantial refactor, native skip_specs change; for a trivial neutral edit, reviewed SDD-Skip reason; no fabricated business requirement. |
 | Ask how reminders work | Read-only; no active change created. |
 | Attempt to finish with unchecked tasks or failed product tests | Report blocker, do not archive or claim success. |
 

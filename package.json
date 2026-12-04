@@ -18,7 +18,8 @@
   "scripts": {
     "test": "node --test tests/sdd.test.ts",
     "typecheck": "tsc --noEmit",
-    "init": "node bin/sdd.mjs init"
+    "init": "node bin/sdd.mjs init",
+    "test:package": "node tests/package-smoke.mjs"
   },
   "dependencies": {
     "@fission-ai/openspec": "2.3.0",
