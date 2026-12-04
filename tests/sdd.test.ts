@@ -221,11 +221,11 @@ test('JUnit/TRX distinguish linked, executed, passed and skipped criteria; malfo
   const f = fixture();
   const catalog = f.canon();
   const junit = parseReport('<testsuite><testcase name="[LOAN-AC-001] rejects"/><testcase name="[LOAN-AC-002] accepts"><skipped/></testcase></testsuite>');
-  const evidence = checkEvidence(junit, catalog, new Set(['LOAN-AC-001', 'LOAN-AC-002']), new Map());
-  assert.equal(evidence.linked.size, 2);
-  assert.equal(evidence.executed.size, 1);
-  assert.equal(evidence.passed.size, 1);
-  assert.match(evidence.errors.join(), /No passed test for AC: LOAN-AC-002/);
+  const outcomes = checkEvidence(junit, catalog, new Set(['LOAN-AC-001', 'LOAN-AC-002']), new Map());
+  assert.equal(outcomes.linked.size, 2);
+  assert.equal(outcomes.executed.size, 1);
+  assert.equal(outcomes.passed.size, 1);
+  assert.match(outcomes.errors.join(), /No passed test for AC: LOAN-AC-002/);
   const trx = parseReport('<TestRun><Results><UnitTestResult testId="1" testName="boundary" outcome="Passed"/></Results><TestDefinitions><UnitTest id="1" name="boundary"><TestCategory><TestCategoryItem TestCategory="LOAN-AC-001"/></TestCategory></UnitTest></TestDefinitions></TestRun>');
   assert.equal(checkEvidence(trx, catalog, new Set(['LOAN-AC-001']), new Map()).passed.size, 1);
   assert.throws(() => parseReport('<!DOCTYPE testsuite><testsuite/>'), /DTD/);

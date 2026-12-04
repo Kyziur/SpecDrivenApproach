@@ -4,9 +4,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  changes, changeDir, deltas, live, nameOf, read, rel, settings, file, json,
+  changes, changeDir, deltas, live, read, rel, settings, file, json,
   identifier, native, nativeJson, projectConfig, requireConfigured, rootCheck,
-  validatedCatalog, git, requireFullHistory,
+  validatedCatalog, requireFullHistory, dirty,
 } from './core.ts';
 import { buildCatalog, check, lookup, references, search, visibleLines } from './requirements.ts';
 import { bounded } from './trace.ts';
@@ -93,6 +93,7 @@ function displayEntry(root: string, entry: Entry) {
 function activate(root: string) {
   rootCheck(root);
   requireFullHistory(root);
+  check(!dirty(root), 'Activation requires a clean, committed, reviewed baseline');
   const config = settings(root);
   requireConfigured(config);
   projectConfig(root);

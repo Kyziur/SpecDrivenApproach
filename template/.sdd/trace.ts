@@ -101,7 +101,7 @@ export function ratchet(before: TraceReport, after: TraceReport, changed: Set<st
   // except for explicit, change-bound manual verification. Static candidates are not proof.
   const required = new Set<string>();
   for (const row of after.rows.values()) {
-    if (row.kind === 'AC' && (changed.has(row.id) || before.rows.get(row.id)?.candidates.length)) {
+    if (row.kind === 'AC' && (changed.has(row.id) || before.rows.get(row.id)?.candidates.length || row.candidates.length)) {
       required.add(row.id);
     }
   }

@@ -1,7 +1,8 @@
 import {
-  existsSync, mkdirSync, cpSync, rmSync, readFileSync, writeFileSync, lstatSync,
+  existsSync, mkdirSync, cpSync, rmSync, rmdirSync, readFileSync, writeFileSync, lstatSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
+import { createHash } from 'node:crypto';
 import {
   read, json, identifier, settings, scope, requireConfigured, file, dir, live, changes, archives,
   deltas, changeDir, projectConfig, metadata, saveMetadata, copyConfig, native, nativeStatus,
@@ -10,7 +11,7 @@ import {
   nameOf, applyPurpose,
 } from './core.ts';
 import type { Snapshot } from './core.ts';
-import { check, buildCatalog, changedIds, checkContinuity, references, normalized, visibleLines } from './requirements.ts';
+import { check, buildCatalog, changedIds, checkContinuity } from './requirements.ts';
 import type { Catalog } from './requirements.ts';
 import { report, under, ratchet, bounded } from './trace.ts';
 import type { Settings, TraceReport } from './trace.ts';
@@ -122,8 +123,8 @@ export function newChange(root: string, id: string, baseRef: string) {
   requireConfigured(settings(root));
   projectConfig(root);
   check(!changes(root).length, 'An active change already exists');
-  check(!archives(root).some(p => metadata(p)['x-sdd-id'] === id ||
-    nameOf(p) === id || nameOf(p).endsWith('-' + id)), 'Change ID already archived: ' + id);
+  check(!archives(root).some(p => nameOf(p) === id || nameOf(p).endsWith('-' + id) ||
+    (file(join(p, '.openspec.yaml')) && metadata(p)['x-sdd-id'] === id)), 'Change ID already archived: ' + id);
   native(root, 'new', 'change', identifier(id));
   return bind(root, id, baseRef);
 }
@@ -236,13 +237,16 @@ function runEvidence(root: string, config: Settings, assessment: Assessment) {
 function workingFingerprint(root: string, config: Settings): string {
   // Snapshot exactly the tracked/unignored product and OpenSpec inputs; generated results are ignored.
   const entries = workingPaths(root).filter(path => selectedInputs(config, path) && !path.startsWith('.sdd/results/'));
-  const hash = entries.map(path => {
+  const hash = createHash('sha256');
+  for (const path of entries) {
     const full = join(root, path);
-    if (!existsSync(full)) return [path, null];
+    hash.update(path + '\0');
+    if (!existsSync(full)) { hash.update('missing\0'); continue; }
     check(file(full), 'Nonregular working input: ' + path);
-    return [path, readFileSync(full).toString('base64')];
-  });
-  return JSON.stringify(hash);
+    const bytes = readFileSync(full);
+    hash.update(String(bytes.length) + '\0').update(bytes);
+  }
+  return hash.digest('hex');
 }
 
 export function verify(root: string, id: string) {
@@ -264,7 +268,7 @@ export function verify(root: string, id: string) {
     extractTree(root, head, baseRoot, p => selectedInputs(config, p));
     return {
       ...assess(baseRoot, root, config, result.beforeCatalog, result.afterCatalog,
-        workingPaths(root).filter(p => false).concat(git(root, 'ls-tree', '-r', '-z', '--name-only', head).split('\0').filter(Boolean)),
+        commitPaths(root, head),
         workingPaths(root), changed, manual),
       classification: 'delivery' as const,
     };
@@ -296,7 +300,9 @@ export function finish(root: string, id: string) {
 function isPolicy(path: string) {
   return (path.startsWith('.sdd/') && path !== LINK_FILE) ||
     path.startsWith('openspec/schemas/') || /^openspec\/config\.ya?ml$/.test(path) ||
-    /^\.github\/workflows\/sdd(?:-evidence)?\.yml$/.test(path);
+    /^\.github\/workflows\/sdd(?:-evidence)?\.yml$/.test(path) ||
+    ['AGENTS.md', 'CLAUDE.md', '.github/copilot-instructions.md'].includes(path) ||
+    /^\.(?:agents|github|claude|opencode|omp)\/skills\/sdd\//.test(path);
 }
 
 function commitPaths(root: string, revision: string): string[] {
@@ -334,7 +340,7 @@ export function gateAssessment(root: string, baseRef: string, headRef = 'HEAD', 
   const touched = archiveNames(diff);
   check(![...touched].some(n => oldNames.has(n)), 'Existing archive changed or same archive name collided; choose a unique change ID');
   check(touched.size <= 1, 'One archived delivery change per PR');
-  const productEdited = diff.some(p => under(p, scope(config)) || p === LINK_FILE);
+  const productEdited = diff.some(p => !isPolicy(p) && (under(p, scope(config)) || p === LINK_FILE));
   const specEdited = diff.some(p => p.startsWith('openspec/specs/'));
   const changeEdited = diff.some(p => p.startsWith('openspec/changes/'));
   const policyEdited = diff.some(isPolicy);
@@ -364,6 +370,7 @@ export function gateAssessment(root: string, baseRef: string, headRef = 'HEAD', 
       const id = nameOf(path);
       check(diff.length > 0 && diff.every(p => p.startsWith('openspec/changes/' + id + '/')),
         'Draft proposal contains unrelated changes');
+      metadata(path);
       const status = nativeStatus(headRoot, id);
       if (status.isComplete) native(headRoot, 'validate', id, '--strict');
       return { classification: 'proposal', catalog: currentCatalog, required: new Set<string>(), manual: new Map<string, Manual>() };
@@ -448,7 +455,7 @@ export function reconcile(root: string, baseRef: string, apply = false) {
           const directory = dirname(path);
           if (existsSync(directory) && !existsSync(join(directory, 'spec.md'))) {
             // Remove an empty directory only; never remove extra product files.
-            try { requireEmptyDirectory(directory); } catch { /* leave other files untouched */ }
+            try { rmdirSync(directory); } catch { /* leave other files untouched */ }
           }
         } else {
           mkdirSync(dirname(path), { recursive: true });
@@ -458,12 +465,6 @@ export function reconcile(root: string, baseRef: string, apply = false) {
     }
     return { changed, applied: apply, next: apply ? 'review, commit and gate' : 'inspect; rerun --apply if expected' };
   });
-}
-
-function requireEmptyDirectory(path: string) {
-  // rmSync without recursive refuses nonempty directories; use native rmdir in CLI module instead.
-  // Empty retired folders are not valid capabilities, so clean them explicitly.
-  rmSync(path, { recursive: false });
 }
 
 export function status(root: string, baseRef?: string) {

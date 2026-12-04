@@ -2,7 +2,7 @@ import {
   existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, writeFileSync,
   mkdtempSync, rmSync, realpathSync, copyFileSync,
 } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -76,6 +76,7 @@ export function scope(config: Settings): string[] {
 
 export function requireConfigured(config: Settings) {
   check(scope(config).length > 0, 'Unconfigured product: set nonempty source_paths, test_paths or product_paths before activation');
+  check(scope(config).every(p => !under(p, ['.sdd', 'openspec'])), 'Product scope must not include SDD policy or specification storage');
   check(config.source_paths.every(p => !under(p, config.test_paths)) &&
     config.test_paths.every(p => !under(p, config.source_paths)),
     'Source and test path scopes must not overlap');
@@ -91,9 +92,12 @@ export function list(base: string): string[] {
 
 export function specFiles(base: string): Map<string, string> {
   const result = new Map<string, string>();
+  if (existsSync(base)) {
+    check(readdirSync(base, { withFileTypes: true }).every(item => item.isDirectory()), 'Unexpected file in spec root: ' + base);
+  }
   for (const folder of list(base)) {
     const capability = identifier(nameOf(folder));
-    check(list(folder).length === 0, 'Nested capability directory: ' + folder);
+    check(readdirSync(folder, { withFileTypes: true }).every(item => item.name === 'spec.md' && item.isFile()), 'Unexpected file or nested capability: ' + folder);
     const path = join(folder, 'spec.md');
     check(file(path), 'Missing spec.md: ' + folder);
     result.set(capability, path);

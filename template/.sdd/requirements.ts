@@ -158,7 +158,7 @@ export function checkContinuity(
   }
   for (const entry of before.values()) {
     if (after.has(entry.id)) continue;
-    check(explicitlyRemoved.has(entry.id) || (entry.parent && explicitlyRemoved.has(entry.parent)),
+    check(explicitlyRemoved.has(entry.id) || (entry.parent && explicitlyRemoved.has(entry.parent) && !after.has(entry.parent)),
       'Unacknowledged removal of stable ID: ' + entry.id);
   }
 }
