@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { catalog, context } from '../template/.sdd/sdd.ts';
 import { settings, native, nativeJson, validatedCatalog, git, metadata, saveMetadata } from '../template/.sdd/core.ts';
 import { status, verify, finish, gate, evidence, bind, newChange, reconcile, traceReport } from '../template/.sdd/lifecycle.ts';
@@ -134,6 +135,7 @@ test('unconfigured defaults fail closed, and legal dotfile paths work', () => {
   const placeholder = { ...f.config, source_paths: [], test_paths: [], product_paths: [] };
   writeFileSync(f.cfg, JSON.stringify(placeholder));
   assert.equal(status(f.root).state, 'unconfigured');
+  rmSync(join(f.root, 'openspec/specs'), { recursive: true });
   f.baseline();
   rmSync(f.change, { recursive: true });
   writeFileSync(f.src, read(f.src) + '\n// changed\n');
@@ -236,9 +238,18 @@ test('JUnit/TRX distinguish linked, executed, passed and skipped criteria; malfo
 test('static markers are navigation; malformed implementation markers fail and notes cannot replace tests', () => {
   const f = fixture();
   f.baseline();
-  writeFileSync(f.src, read(f.src) + '\n// SDD: implements LOAN-BR-001\n');
-  assert.match(traceReport(f.root).errors.join(), /malformed/);
-  writeFileSync(f.src, read(f.src).replace('\n// SDD: implements LOAN-BR-001\n', ''));
+  const source = read(f.src);
+  for (const malformed of [
+    '// SDD: implements LOAN-BR-001',
+    '// sdd: tests LOAN-AC-001',
+    '//sdd:test LOAN-AC-001',
+    '/** @sdd:tests LOAN-AC-001 */',
+    '// sdd:tests LOAN-AC-001 boundary case',
+  ]) {
+    writeFileSync(f.src, source + '\n' + malformed + '\n');
+    assert.match(traceReport(f.root).errors.join(), /malformed/, malformed);
+  }
+  writeFileSync(f.src, source);
   f.implement();
   f.ready();
   unlinkSync(f.testPath);
@@ -507,4 +518,77 @@ test('shallow history is not treated as complete historical identity evidence', 
   const url = pathToFileURL(f.root).href;
   git(f.temp, 'clone', '--depth', '1', '--branch', 'main', url, shallow);
   assert.throws(() => nextId(shallow, 'LOAN', 'AC'), /Incomplete Git history/);
+});
+
+test('managed upgrade replaces known old content without discarding user configuration', () => {
+  const root = scratch();
+  install(root);
+  const managed = join(root, '.sdd/sdd.ts');
+  const current = read(managed);
+  const old = '// Previously installed managed CLI\n';
+  const manifestPath = join(root, '.sdd/install-manifest.json');
+  const manifest = JSON.parse(read(manifestPath));
+  manifest.files['.sdd/sdd.ts'] = createHash('sha256').update(old).digest('hex');
+  writeFileSync(managed, old);
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const config = join(root, 'openspec/config.yaml');
+  const userConfig = read(config) + '\ncontext: Product-owned configuration.\n';
+  writeFileSync(config, userConfig);
+  install(root, 'update');
+  assert.equal(read(managed), current);
+  assert.equal(read(config), userConfig);
+});
+
+test('implementation navigation supports HTML/XAML and commentless JSON in product scope', () => {
+  const f = fixture();
+  writeFileSync(f.cfg, JSON.stringify({ ...f.config, product_paths: ['.config/'] }));
+  mkdirSync(join(f.root, '.config'));
+  writeFileSync(join(f.root, '.config/view.html'), '<!-- sdd:implements LOAN-BR-001 -->\n<div/>\n');
+  writeFileSync(join(f.root, '.config/view.xaml'), '<!-- sdd:implements LOAN-BR-001 -->\n<Grid/>\n');
+  writeFileSync(join(f.root, '.config/rules.json'), '{"reminders":true}\n');
+  writeFileSync(join(f.root, '.sdd/implementation-links.json'), JSON.stringify({ 'NOTIFY-FR-001': ['.config/rules.json'] }));
+  f.baseline();
+  const report = traceReport(f.root);
+  assert.equal(report.errors.length, 0);
+  assert(report.rows.get('LOAN-BR-001')?.implementation.some(link => link.path === '.config/view.html'));
+  assert(report.rows.get('LOAN-BR-001')?.implementation.some(link => link.path === '.config/view.xaml'));
+  assert(report.rows.get('NOTIFY-FR-001')?.implementation.some(link => link.path === '.config/rules.json'));
+});
+
+test('native replay rejects stale MODIFIED that would erase a concurrently added scenario', () => {
+  const f = fixture();
+  f.baseline();
+  f.implement();
+  f.ready();
+  finish(f.root, 'raise-loan-limit');
+  f.commit('branch B: raise limit');
+  const branchB = f.command('rev-parse', 'HEAD');
+  const archive = f.command('ls-tree', '-r', '--name-only', 'HEAD', '--', 'openspec/changes/archive')
+    .split('\n').find(p => p.endsWith('/.openspec.yaml'))!.split('/').slice(0, 4).join('/');
+  f.command('checkout', '-b', 'feature-a', 'main');
+  const path = join(f.root, 'openspec/changes/add-above-limit-scenario');
+  mkdirSync(path, { recursive: true });
+  for (const name of ['proposal.md', 'design.md', 'tasks.md', '.openspec.yaml', 'specs']) {
+    f.command('checkout', branchB, '--', archive + '/' + name);
+    cpSync(join(f.root, archive, name), join(path, name), { recursive: true });
+  }
+  f.command('restore', '--staged', '--', archive);
+  rmSync(join(f.root, archive), { recursive: true });
+  saveMetadata(path, { ...metadata(path), 'x-sdd-id': 'add-above-limit-scenario' });
+  const delta = join(path, 'specs/loan-policy/spec.md');
+  writeFileSync(delta, '## MODIFIED Requirements\n' + read(f.spec).split('## Requirements\n')[1] +
+    '\n#### Scenario: [LOAN-AC-003] Member above the limit\n- **WHEN** a member with four active loans requests another loan\n- **THEN** the request is rejected\n');
+  writeFileSync(f.testPath, read(f.testPath) +
+    "\ntest('[LOAN-AC-003] rejects above limit', () => assert.equal(canBorrow(4), false));\n");
+  finish(f.root, 'add-above-limit-scenario');
+  assert.match(read(f.spec), /LOAN-AC-003/);
+  f.commit('branch A: additional acceptance scenario');
+  f.command('branch', '-f', 'main', 'HEAD');
+  f.command('checkout', 'feature');
+  f.command('merge', '--no-commit', '--no-ff', 'main', '-s', 'ours');
+  f.command('checkout', 'main', '--', 'openspec/changes/archive');
+  f.command('checkout', branchB, '--', archive);
+  f.commit('simulate stale modified delta after integrating A');
+  assert.throws(() => gate(f.root, 'main'), /scenario|Concurrent requirement conflict/i);
+  assert.throws(() => reconcile(f.root, 'main'), /scenario|Concurrent requirement conflict/i);
 });

@@ -40,6 +40,12 @@ Scope: both independent reviews of c7f8427 (v0.2). This table is a review checkl
 | Paths | See F15 |
 | History grammar and shallow clone | Fence-aware real snapshots; shallow history fails |
 
+## Verification approach
+
+Distribution CI runs TypeScript checks, the regression suite against the pinned OpenSpec on Ubuntu and Windows, dependency audit, and actual installation from a packed npm distribution. The suite covers empty bootstrap scope, policy tampering, malformed markers, failed/skipped/missing test results, mixed unchecked task syntax, ratchet behavior, direct edits and proposal-only drafts, post-archive resume, two-branch conflicts (including a concurrently added AC), reconciliation, capability move/retirement, effective config.yml, ignored local files, shallow history, and managed upgrade. Installer tests cover generated harness adapters, not real agent sessions.
+
+The fixes and regression tests were developed together; the new tests have not all been run as red tests against v0.2. The independent reviews remain the evidence for the original reproductions.
+
 ## Open empirical and operational work
 
 Actual harness activation, token usage, completeness, semantic quality and long-running parallel development remain unmeasured. Use the evaluation protocol. Strong authorization against arbitrary malicious writers requires independently configured workflow/status protection, not just repository files. Test report and manual attestation cannot prove assertion quality or honest execution against hostile test code. The goal is reliable agent delivery with explicit trust boundaries and minimal extra ceremony.
