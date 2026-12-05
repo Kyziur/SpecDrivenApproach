@@ -1,0 +1,18 @@
+schema: spec-driven
+lifecycle:
+  actions:
+    sdd-check-context:
+      title: Use scoped SDD workflow
+      instructions: |
+        Follow .agents/skills/sdd/SKILL.md.
+    sdd-check-delivery:
+      title: Use SDD verification and archive workflow
+      instructions: |
+        Follow .agents/skills/sdd/SKILL.md; use its finish command instead of directly archiving.
+  triggers:
+    - on: change.apply.before
+      action: sdd-check-context
+      mode: auto
+    - on: change.archive.before
+      action: sdd-check-delivery
+      mode: auto

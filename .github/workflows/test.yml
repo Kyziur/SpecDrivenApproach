@@ -1,0 +1,28 @@
+name: Distribution tests
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - run: npm ci
+      - name: Audit dependencies
+        run: npm audit --json
+      - run: npm run typecheck
+      - run: npm test
+      - name: Install and exercise packed distribution
+        run: npm run test:package
