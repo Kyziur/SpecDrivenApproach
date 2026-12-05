@@ -1,285 +1,184 @@
 #!/usr/bin/env node
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import {
-  changes, changeDir, deltas, live, read, rel, settings, file, json,
-  identifier, native, nativeJson, projectConfig, requireConfigured, rootCheck,
-  validatedCatalog, requireFullHistory, dirty,
+  catalogOf, changeDir, changes, deltas, file, live, nameOf, nativeProgress, nativeRaw, projectConfig, read, rel,
+  validateNative,
 } from './core.ts';
-import { buildCatalog, check, lookup, references, search, visibleLines } from './requirements.ts';
-import { bounded } from './trace.ts';
-import { nextId } from './history.ts';
-import { bind, newChange, status, verify, finish, gate, evidence, reconcile, traceReport } from './lifecycle.ts';
-import type { Entry } from './requirements.ts';
+import { check, headingIds, lookup, references, requirementId, search, visibleLines } from './requirements.ts';
+import { nextId, touchedByDelta } from './history.ts';
+import { bounded, checkCommand, ci, examplesCommand, finish, newChange, rebase, status } from './lifecycle.ts';
 
-export { native, nextId, status, verify, finish, gate };
-
-/** Read metadata, not full requirement content, into the model's context. */
-export function catalog(root: string, query = '', limit = 20) {
-  const terms = query.toLowerCase().trim().split(/\s+/).filter(Boolean);
-  const hits = [...live(root)].map(([id, path]) => {
-    const source = read(path);
-    const lines = visibleLines(source);
-    const start = lines.find(x => /^##\s+Purpose(?:\s+#+)?\s*$/i.test(x.text));
-    const end = start && lines.find(x => x.index > start.index && /^#{1,2}\s+/.test(x.text));
-    const purpose = start ? lines.filter(x => x.index > start.index && (!end || x.index < end.index))
-      .map(x => x.text).join(' ').replace(/\s+/g, ' ').trim().slice(0, 320) : '';
-    const score = terms.filter(term => (id + ' ' + purpose).toLowerCase().includes(term)).length;
-    return { id, purpose, score };
-  }).filter(x => !terms.length || x.score > 0)
-    .sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
-  return { matches: hits.length, truncated: hits.length > limit,
-    returned: hits.slice(0, limit).map(({ id, purpose }) => ({ id, purpose })) };
+function purposeOf(path: string): string {
+  const lines = visibleLines(read(path));
+  const start = lines.find(x => /^##\s+Purpose\s*$/i.test(x.text));
+  if (!start) return '';
+  const end = lines.find(x => x.index > start.index && /^#{1,2}\s/.test(x.text));
+  return lines.filter(x => x.index > start.index && (!end || x.index < end.index)).map(x => x.text)
+    .join(' ').replace(/\s+/g, ' ').trim().slice(0, 320);
 }
 
-export function context(root: string, selected: string[] = [], change?: string) {
-  const specs = live(root);
-  const entries = buildCatalog(specs);
-  const primary = new Set(selected.map(identifier));
-  let delta = new Map<string, string>();
-  const artifacts: string[] = [];
-  const related = new Set<string>();
-  const referenced = new Set<string>();
-  if (change) {
-    const source = changeDir(root, change);
-    delta = deltas(source);
-    for (const id of delta.keys()) primary.add(id);
-    const manifest = join(source, 'context.json');
-    if (file(manifest)) {
-      const data = json(manifest);
-      check(Array.isArray(data?.read), 'Optional context.json requires a read array');
-      for (const cap of data.read) primary.add(identifier(cap));
-    }
-    for (const name of ['proposal.md', 'design.md', 'tasks.md', 'context.json', '.openspec.yaml']) {
-      const path = join(source, name);
-      if (file(path)) {
-        artifacts.push(rel(root, path));
-        if (name === 'proposal.md') {
-          // Explicit capability references and requirement IDs in the actual proposal are useful hints.
-          for (const cap of specs.keys()) if (read(path).includes('\x60' + cap + '\x60')) related.add(cap);
-          for (const id of references(read(path))) referenced.add(id);
-        }
-      }
-    }
-    for (const path of delta.values()) for (const id of references(read(path))) referenced.add(id);
-  }
-  check(primary.size || change, 'Select capability IDs or a change');
-  for (const cap of primary) check(specs.has(cap) || delta.has(cap), 'Unknown capability: ' + cap);
-  for (const entry of entries.values()) {
-    if (primary.has(entry.capability)) for (const id of references(entry.body)) referenced.add(id);
-    else if (references(entry.body).some(id => primary.has(entries.get(id)?.capability ?? ''))) related.add(entry.capability);
-  }
-  for (const id of referenced) {
-    const entry = entries.get(id);
-    if (entry && !primary.has(entry.capability)) related.add(entry.capability);
-  }
-  for (const cap of primary) related.delete(cap);
+/** Business capabilities and requirements matching a query: metadata only, never whole documents. */
+export function find(root: string, query: string, limit = 20) {
+  const terms = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const capabilities = [...live(root)].map(([id, path]) => {
+    const purpose = purposeOf(path);
+    const text = (id + ' ' + purpose).toLowerCase();
+    return { id, purpose, score: terms.filter(t => text.includes(t)).length };
+  }).filter(c => !terms.length || c.score > 0).sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+  const requirements = search(catalogOf(root), query, limit);
   return {
-    living: [...primary].sort().filter(cap => specs.has(cap)).map(cap => rel(root, specs.get(cap)!)),
-    deltas: [...delta.values()].map(path => rel(root, path)), artifacts,
-    consider_related: bounded([...related].sort()),
-    referenced_requirement_ids: bounded([...referenced].sort()),
-    new_capabilities: [...delta.keys()].filter(cap => !specs.has(cap)),
+    capabilities: bounded(capabilities.map(({ id, purpose }) => ({ id, purpose })), limit),
+    requirements: { total: requirements.matches, items: requirements.returned, ...(requirements.truncated ? { truncated: true } : {}) },
+    next: 'sdd show CAPABILITY or sdd show ID',
   };
 }
 
-function displayEntry(root: string, entry: Entry) {
-  const { body, ...meta } = entry;
-  return { ...meta, path: rel(root, entry.path) };
+/** One requirement (with its scenarios), one capability outline, or one active change. */
+export function show(root: string, target: string) {
+  if (/^[A-Z]/.test(target)) {
+    const catalog = catalogOf(root);
+    const entry = lookup(catalog, requirementId(target));
+    return {
+      id: entry.id, kind: entry.kind, title: entry.title, capability: entry.capability, parent: entry.parent,
+      manual: entry.manual, path: rel(root, entry.path), markdown: entry.body,
+      references: references(entry.body).filter(id => id !== entry.id && catalog.get(id)?.parent !== entry.id),
+      referencedBy: [...catalog.values()].filter(e => e.kind !== 'AC' && e.id !== entry.id && references(e.body).includes(entry.id)).map(e => e.id),
+    };
+  }
+  const spec = live(root).get(target);
+  if (spec) {
+    const catalog = catalogOf(root);
+    const requirements = [...catalog.values()].filter(e => e.capability === target && e.kind !== 'AC').map(r => ({
+      id: r.id, title: r.title,
+      acceptance: [...catalog.values()].filter(a => a.parent === r.id).map(a => ({ id: a.id, title: a.title, ...(a.manual ? { manual: true } : {}) })),
+    }));
+    return { capability: target, path: rel(root, spec), purpose: purposeOf(spec), requirements, next: 'sdd show ID for full wording' };
+  }
+  const path = changeDir(root, target);
+  const { removed } = touchedByDelta(path);
+  const ids = [...deltas(path).values()].flatMap(p => [...headingIds(read(p))]);
+  let tasks: string | undefined;
+  try { const p = nativeProgress(root, target); tasks = p.complete + '/' + p.total; } catch { tasks = undefined; }
+  return {
+    change: target,
+    files: ['proposal.md', 'design.md', 'tasks.md'].filter(n => file(join(path, n))).map(n => rel(root, join(path, n))),
+    deltas: [...deltas(path)].map(([cap, p]) => ({ capability: cap, path: rel(root, p), living: live(root).has(cap) ? rel(root, live(root).get(cap)!) : null })),
+    requirementIds: [...new Set(ids)].sort(), removed: [...removed].sort(), tasks,
+    next: 'Read the deltas and the living specs they modify; sdd check ' + target + ' while implementing',
+  };
 }
 
-/** Installation does not activate a required gate. Establish and review the baseline first. */
-function activate(root: string) {
-  rootCheck(root);
-  requireFullHistory(root);
-  check(!dirty(root), 'Activation requires a clean, committed, reviewed baseline');
-  const config = settings(root);
-  requireConfigured(config);
+export function validate(root: string) {
   projectConfig(root);
-  check(!changes(root).length, 'Reconcile or move active changes before baseline activation');
-  const current = validatedCatalog(root);
-  const trace = traceReport(root, current);
-  check(!trace.errors.length, 'Invalid trace references: ' + JSON.stringify(bounded(trace.errors)));
-  native(root, 'validate', '--archived');
-  const copied: string[] = [];
-  const pending = new Map<string, Buffer>();
-  for (const name of ['sdd.yml', 'sdd-evidence.yml']) {
-    const path = join(root, '.github/workflows', name);
-    const bytes = readFileSync(join(root, '.sdd/workflows', name));
-    if (existsSync(path)) {
-      check(readFileSync(path).equals(bytes), 'Existing workflow differs: ' + name + '; review manually');
-    } else {
-      pending.set(path, bytes);
-    }
-  }
-  for (const [path, bytes] of pending) {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, bytes);
-    copied.push(rel(root, path));
-  }
+  const catalog = catalogOf(root);
+  validateNative(root, catalog, live(root).keys());
+  const entries = [...catalog.values()];
   return {
-    activation: 'review-and-commit-workflows',
-    copied,
-    legacyCoverageGaps: {
-      implementation: trace.missingImplementation.length,
-      acceptance: trace.missingVerification.length,
-    },
-    next: 'Merge reviewed baseline first; enable trusted status and evidence checks in branch protection',
+    valid: true, capabilities: live(root).size,
+    requirements: entries.filter(e => e.kind !== 'AC').length,
+    acceptanceCriteria: entries.filter(e => e.kind === 'AC').length,
+    manual: entries.filter(e => e.manual).length,
+    activeChanges: changes(root).map(nameOf),
   };
 }
 
-function usage() {
-  return [
-    'sdd [--root PATH] COMMAND',
-    '  status [--base REF] | catalog [query] | search [query] | show ID | related ID',
-    '  context [capability...] [--change id] | trace ID | next-id DOMAIN KIND',
-    '  coverage [--capability ID | --id ID] | validate | activate',
-    '  new CHANGE [--base REF] | bind CHANGE --base REF [--rebind]',
-    '  instructions CHANGE ARTIFACT | verify CHANGE | finish CHANGE',
-    '  gate --base REF [--head REF] [--proposal] | evidence --base REF',
-    '  reconcile --base REF [--apply] [--reopen]',
-  ].join('\n');
-}
+const USAGE = `sdd [--root PATH] COMMAND
+
+Understand the business
+  status                     what is in progress and what to do next
+  find QUERY                 capabilities and requirements matching words
+  show ID|CAPABILITY|CHANGE  one requirement, a capability outline or a change
+
+Change code only (refactor, fix, rewrite)
+  check [--all]              run acceptance tests; list business criteria that fail
+
+Change the business
+  new CHANGE                 start an OpenSpec change (proposal, requirement delta, tasks)
+  check CHANGE               check the code against the specs as they will be after CHANGE
+  finish CHANGE              check, then archive CHANGE into the living specs
+                             (stops when a changed criterion's test did not change; --confirm-tests)
+  rebase CHANGE [--resolved] after git rebase: reopen if archived, list requirements changed on the
+                             base; re-anchor once they are merged into the delta
+
+Other
+  next-id DOMAIN KIND        next free ID, e.g. next-id LOAN AC
+  examples [CHANGE]          write scenario example tables to .sdd/examples.json (check does this too)
+  validate                   validate all living specs
+  ci --base SHA [--report-only]   pull-request check (base-owned)
+  openspec ARGS...           run the pinned OpenSpec CLI`;
 
 export function main(argv = process.argv.slice(2)) {
+  let root = resolve('.');
+  const args = [...argv];
+  const at = args.indexOf('--root');
+  if (at >= 0) {
+    root = resolve(args[at + 1] ?? '.');
+    args.splice(at, 2);
+  }
+  if (args[0] === 'openspec') {
+    const run = nativeRaw(root, args.slice(1));
+    process.stdout.write(run.stdout);
+    process.stderr.write(run.stderr);
+    return run.status ?? 1;
+  }
   try {
-    if (!argv.length || argv.includes('--help') || argv.includes('-h')) {
-      console.log(usage());
+    if (!args.length || args.includes('--help') || args.includes('-h')) {
+      console.log(USAGE);
       return 0;
     }
     const { values, positionals } = parseArgs({
-      args: argv, allowPositionals: true,
+      args, allowPositionals: true,
       options: {
-        root: { type: 'string' }, change: { type: 'string' }, base: { type: 'string' },
-        head: { type: 'string' }, limit: { type: 'string' }, capability: { type: 'string' },
-        id: { type: 'string' }, proposal: { type: 'boolean' }, apply: { type: 'boolean' },
-        rebind: { type: 'boolean' }, reopen: { type: 'boolean' },
+        base: { type: 'string' }, all: { type: 'boolean' }, 'report-only': { type: 'boolean' }, limit: { type: 'string' },
+        resolved: { type: 'boolean' }, 'confirm-tests': { type: 'boolean' },
       },
     });
-    const root = resolve(values.root ?? '.');
-    const [command, ...args] = positionals;
-    const max = Number(values.limit ?? 20);
-    check(Number.isInteger(max) && max >= 1 && max <= 100, 'Limit must be 1..100');
+    const [command, ...rest] = positionals;
     const one = () => {
-      check(args.length === 1, 'Expected one argument for ' + command);
-      return args[0];
+      check(rest.length === 1, 'Usage: sdd ' + command + ' NAME');
+      return rest[0];
     };
-    const base = () => {
-      check(values.base, 'Provide --base REF');
-      return values.base;
-    };
-    const canon = () => buildCatalog(live(root));
+    const limit = Number(values.limit ?? 20);
+    check(Number.isInteger(limit) && limit >= 1 && limit <= 100, 'Limit must be 1..100');
     let out: unknown;
+    let failed = false;
     switch (command) {
-      case 'catalog':
-        out = catalog(root, args.join(' '), max);
-        break;
-      case 'search':
-        out = search(canon(), args.join(' '), max);
-        break;
-      case 'show': {
-        const entry = lookup(canon(), one());
-        out = { ...displayEntry(root, entry), markdown: entry.body };
-        break;
-      }
-      case 'related': {
-        const c = canon();
-        const entry = lookup(c, one());
-        const family = entry.parent ?? entry.id;
-        const refs = new Set(references(entry.body));
-        out = bounded([...c.values()].filter(e => e.id !== entry.id &&
-          (e.id === family || e.parent === family || refs.has(e.id) || references(e.body).includes(entry.id))).map(e => displayEntry(root, e)), max);
+      case 'status': out = status(root); break;
+      case 'find': out = find(root, rest.join(' '), limit); break;
+      case 'show': out = show(root, one()); break;
+      case 'new': out = newChange(root, one(), values.base); break;
+      case 'check': {
+        check(rest.length <= 1, 'Usage: sdd check [CHANGE] [--all]');
+        const { result } = checkCommand(root, rest[0], { all: values.all });
+        out = result;
+        failed = result.result !== 'pass';
         break;
       }
-      case 'context':
-        out = context(root, args, values.change);
-        break;
-      case 'trace': {
-        const c = canon();
-        const entry = lookup(c, one());
-        const r = traceReport(root, c);
-        const row = (id: string) => {
-          const value = r.rows.get(id)!;
-          return { ...value, implementation: bounded(value.implementation, max), candidates: bounded(value.candidates, max) };
-        };
-        out = {
-          ...row(entry.id), requirement: displayEntry(root, entry),
-          scenarios: bounded([...c.values()].filter(e => e.parent === entry.id).map(e => row(e.id)), max),
-          note: 'Static candidates are navigation, not executed or passed tests.',
-        };
-        break;
-      }
+      case 'finish': out = finish(root, one(), values['confirm-tests']); break;
+      case 'rebase': out = rebase(root, one(), values.base, values.resolved); break;
       case 'next-id':
-        check(args.length === 2, 'Usage: sdd next-id DOMAIN KIND');
-        out = nextId(root, args[0], args[1]);
+        check(rest.length === 2, 'Usage: sdd next-id DOMAIN KIND');
+        out = nextId(root, rest[0], rest[1]);
         break;
-      case 'coverage': {
-        const r = traceReport(root);
-        check(!values.id || !values.capability, 'Choose --id or --capability, not both');
-        const rows = [...r.rows.values()].filter(row =>
-          (!values.id || row.id === values.id) && (!values.capability || row.capability === values.capability));
-        out = {
-          counts: r.counts, missingImplementation: bounded(r.missingImplementation, max),
-          missingTestCandidates: bounded(r.missingVerification, max), errors: bounded(r.errors, max),
-          ...((values.id || values.capability) ? { rows: bounded(rows.map(row => ({
-            ...row, implementation: bounded(row.implementation, max), candidates: bounded(row.candidates, max),
-          })), max) } : {}),
-          note: 'Coverage is static navigation; execution is reported by verify/evidence.',
-        };
+      case 'validate': out = validate(root); break;
+      case 'examples':
+        check(rest.length <= 1, 'Usage: sdd examples [CHANGE]');
+        out = examplesCommand(root, rest[0]);
+        break;
+      case 'ci': {
+        check(values.base, 'Usage: sdd ci --base SHA');
+        const result = ci(root, values.base, values['report-only']);
+        out = result;
         break;
       }
-      case 'status':
-        out = status(root, values.base);
-        break;
-      case 'validate': {
-        projectConfig(root);
-        const c = validatedCatalog(root);
-        const r = traceReport(root, c);
-        check(!r.errors.length, 'Invalid trace references: ' + JSON.stringify(bounded(r.errors, max)));
-        out = { validated: true, counts: r.counts, legacyGaps: {
-          implementation: r.missingImplementation.length, acceptance: r.missingVerification.length,
-        } };
-        break;
-      }
-      case 'activate':
-        out = activate(root);
-        break;
-      case 'new':
-        out = newChange(root, one(), values.base ?? 'HEAD');
-        break;
-      case 'bind':
-        out = bind(root, one(), base(), values.rebind);
-        break;
-      case 'instructions':
-        check(args.length === 2, 'Usage: sdd instructions CHANGE ARTIFACT');
-        changeDir(root, args[0]);
-        out = nativeJson(root, 'instructions', identifier(args[1]), '--change', args[0]);
-        break;
-      case 'verify': {
-        const id = one();
-        const result = verify(root, id);
-        out = { verified: id, evidence: result.evidence, next: 'finish' };
-        break;
-      }
-      case 'finish':
-        out = finish(root, one());
-        break;
-      case 'gate':
-        out = gate(root, base(), values.head, values.proposal);
-        break;
-      case 'evidence':
-        out = evidence(root, base());
-        break;
-      case 'reconcile':
-        out = reconcile(root, base(), values.apply, values.reopen);
-        break;
-      default:
-        throw new Error(usage());
+      default: throw new Error(USAGE);
     }
-    console.log(JSON.stringify(out, null, 2));
-    return 0;
+    // Agents read piped output: compact JSON costs fewer tokens; people at a terminal get it indented.
+    console.log(JSON.stringify(out, null, process.stdout.isTTY ? 2 : undefined));
+    return failed ? 1 : 0;
   } catch (error) {
     console.error('SDD: ' + (error as Error).message.slice(0, 8000));
     return 1;

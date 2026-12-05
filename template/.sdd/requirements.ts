@@ -11,12 +11,19 @@ export type Entry = {
   end: number;
   body: string;
   parent?: string;
+  /** Requirement heading and prose before its first scenario. */
+  ruleText?: string;
+  /** Business-approved manual verification procedure (scenario line `- **MANUAL**: ...`). */
+  manual?: string;
+  /** Rows of the scenario's examples table, keyed by column header. Tests read them from .sdd/examples.json. */
+  examples?: Record<string, string>[];
 };
 export type Catalog = Map<string, Entry>;
 
 const ID = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-(FR|BR|NFR|AC)-[0-9]{3,}$/;
 const REQUIREMENT = /^### Requirement: \[([^\]]+)\] (.+)$/;
 const SCENARIO = /^#### Scenario: \[([^\]]+)\] (.+)$/;
+const MANUAL = /^\s*[-*]\s+\*\*MANUAL:?\*\*:?\s*(\S.*)$/m;
 
 export function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -107,6 +114,7 @@ export function parseSpec(path: string, capability: string, source = readFileSyn
     if (isScenario) {
       closeScenario(index);
       check(parent, path + ':' + (index + 1) + ': orphan scenario ' + id);
+      parent.ruleText ??= lines.slice(parent.line - 1, index).join('\n').trimEnd();
     } else {
       closeRequirement(index);
     }
@@ -127,6 +135,11 @@ export function parseSpec(path: string, capability: string, source = readFileSyn
     entry.body = lines.slice(entry.line - 1, entry.end).join('\n').trimEnd();
     if (entry.kind === 'AC') {
       check(entry.body.split('\n').slice(1).join('\n').trim(), entry.id + ': empty scenario');
+      const visible = visibleLines(entry.body).map(line => line.text).join('\n');
+      const manual = visible.match(MANUAL);
+      if (manual) entry.manual = manual[1].trim();
+      const examples = examplesTable(entry.id, visible);
+      if (examples) entry.examples = examples;
     } else {
       check(entries.some(e => e.parent === entry.id), entry.id + ': no acceptance criteria');
     }
@@ -161,6 +174,47 @@ export function checkContinuity(
     check(explicitlyRemoved.has(entry.id) || (entry.parent && explicitlyRemoved.has(entry.parent) && !after.has(entry.parent)),
       'Unacknowledged removal of stable ID: ' + entry.id);
   }
+}
+
+const cells = (line: string) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+const isRow = (line: string) => line.trim().startsWith('|');
+
+/** One Markdown table per scenario: header, separator, rows. Values stay strings; tests convert them. */
+export function examplesTable(id: string, body: string): Record<string, string>[] | undefined {
+  const lines = body.split('\n');
+  const starts = lines.flatMap((line, index) => isRow(line) && !isRow(lines[index - 1] ?? '') ? [index] : []);
+  if (!starts.length) return undefined;
+  check(starts.length === 1, id + ': use one examples table per scenario');
+  const rows: string[] = [];
+  for (let n = starts[0]; n < lines.length && isRow(lines[n]); n++) rows.push(lines[n]);
+  const [header, separator, ...data] = rows;
+  const names = cells(header);
+  check(names.every(Boolean) && new Set(names).size === names.length, id + ': examples need unique, non-empty column names');
+  check(separator && cells(separator).length === names.length && cells(separator).every(c => /^:?-{3,}:?$/.test(c)),
+    id + ': examples table needs a separator row like | --- | --- |');
+  check(data.length > 0, id + ': examples table has no rows');
+  return data.map((row, index) => {
+    const values = cells(row);
+    check(values.length === names.length, id + ': examples row ' + (index + 1) + ' has ' + values.length + ' cells, expected ' + names.length);
+    return Object.fromEntries(names.map((name, i) => [name, values[i]]));
+  });
+}
+
+/** Scenario text without its examples table: a change only in the table changes data, not the rule's wording. */
+export function withoutExamples(body: string): string {
+  const rows = new Set(visibleLines(body).filter(line => isRow(line.text)).map(line => line.index));
+  return body.split('\n').filter((_, index) => !rows.has(index)).join('\n').trim();
+}
+
+/** Normative equality: the same requirements and scenarios, ignoring Purpose and other prose. */
+export function sameRequirements(a: Catalog, b: Catalog): string[] {
+  const differences: string[] = [];
+  for (const id of new Set([...a.keys(), ...b.keys()])) {
+    const x = a.get(id);
+    const y = b.get(id);
+    if (!x || !y || x.body !== y.body || x.capability !== y.capability || x.parent !== y.parent) differences.push(id);
+  }
+  return differences.sort();
 }
 
 export function lookup(catalog: Catalog, id: string): Entry {
@@ -249,7 +303,7 @@ export function changedIds(before: Catalog, after: Catalog): Set<string> {
   const changed = new Set<string>();
   for (const e of after.values()) {
     const old = before.get(e.id);
-    if (!old || old.body !== e.body || old.capability !== e.capability) changed.add(e.id);
+    if (!old || (old.ruleText ?? old.body) !== (e.ruleText ?? e.body) || old.capability !== e.capability || old.parent !== e.parent) changed.add(e.id);
   }
   for (const e of after.values()) {
     if (e.parent && changed.has(e.parent)) changed.add(e.id);

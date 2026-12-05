@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -9,8 +9,10 @@ const template = fileURLToPath(new URL('../template/', import.meta.url));
 const START = '<!-- sdd:start -->';
 const END = '<!-- sdd:end -->';
 const MANIFEST = '.sdd/install-manifest.json';
+const SKILL = '.agents/skills/sdd/SKILL.md';
 const normalize = text => text.replace(/\r\n?/g, '\n');
 const digest = value => createHash('sha256').update(normalize(value.toString('utf8'))).digest('hex');
+const USER_OWNED = ['.sdd/entry.md', '.sdd/openspec-config.yaml', '.sdd/settings.json'];
 
 function files(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
@@ -18,10 +20,8 @@ function files(dir) {
 }
 
 function ensureSafe(target, path) {
-  let cursor = path;
-  while (cursor !== target) {
+  for (let cursor = path; cursor !== target; cursor = dirname(cursor)) {
     if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) throw new Error('Symlink conflict: ' + cursor);
-    cursor = dirname(cursor);
   }
 }
 
@@ -29,26 +29,40 @@ function managedFiles() {
   const result = new Map();
   for (const source of files(template)) {
     const rel = relative(template, source).replaceAll('\\', '/');
-    if (['.sdd/entry.md', '.sdd/openspec-config.yaml', '.sdd/settings.json'].includes(rel)) continue;
-    result.set(rel, readFileSync(source));
+    if (!USER_OWNED.includes(rel)) result.set(rel, readFileSync(source));
   }
-  // One authoritative skill; vendor-specific discovery files are small generated adapters.
-  const wrapper = Buffer.from(
-    '---\nname: sdd\ndescription: Product spec-driven delivery and verification.\n---\n\n' +
-    'Read and follow .agents/skills/sdd/SKILL.md. It is the authoritative workflow.\n');
-  for (const root of ['.github/skills', '.claude/skills', '.opencode/skills', '.omp/skills']) {
-    result.set(root + '/sdd/SKILL.md', wrapper);
-  }
+  // Claude Code reads skills only from .claude/skills; ship an identical copy, not a pointer.
+  result.set('.claude/skills/sdd/SKILL.md', result.get(SKILL));
   return result;
+}
+
+/** v0.3 settings carried paths and markers that v0.4 no longer needs; keep the test command. */
+function migrateSettings(old) {
+  return {
+    version: 4,
+    base_branch: 'main',
+    test_command: Array.isArray(old.test_command) ? old.test_command : [],
+    test_timeout_minutes: 30,
+    acceptance_paths: Array.isArray(old.test_paths) ? old.test_paths : [],
+  };
+}
+
+function replaceBlock(text, block) {
+  const first = text.indexOf(START);
+  const last = text.indexOf(END);
+  if (first < 0 || last <= first || text.split(START).length !== 2 || text.split(END).length !== 2) return undefined;
+  return { existing: text.slice(first, last + END.length), before: text.slice(0, first), after: text.slice(last + END.length) };
 }
 
 export function install(target, upgrade = false) {
   target = resolve(target);
   const manifestPath = join(target, MANIFEST);
   const oldManifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, 'utf8')) : null;
-  if (upgrade && !oldManifest) throw new Error('No managed installation manifest; migrate a legacy installation manually');
+  if (upgrade && !oldManifest) throw new Error('No installation manifest; install v0.3+ first or migrate manually');
   if (oldManifest && oldManifest.version !== 1) throw new Error('Unsupported installation manifest version');
+  const known = rel => oldManifest?.files?.[rel];
   const pending = new Map();
+  const removals = [];
   const nextManifest = { version: 1, files: {}, blocks: {} };
   const managed = managedFiles();
 
@@ -59,62 +73,67 @@ export function install(target, upgrade = false) {
     if (existsSync(dest)) {
       const current = digest(readFileSync(dest));
       if (current === digest(bytes)) continue;
-      if (!upgrade || oldManifest.files[rel] !== current) throw new Error('Existing file differs: ' + rel + '; review and merge manually');
+      if (!upgrade || known(rel) !== current) throw new Error('Existing file differs: ' + rel + '; review and merge manually');
     }
     pending.set(dest, bytes);
   }
 
-  // Activated workflow copies are updated only if they still match the old managed template.
-  for (const name of ['sdd.yml', 'sdd-evidence.yml']) {
-    const rel = '.github/workflows/' + name;
+  // Files an older version managed and this one does not: remove them only if the user never edited them.
+  for (const [rel, old] of Object.entries(oldManifest?.files ?? {})) {
+    if (managed.has(rel)) continue;
     const dest = join(target, rel);
-    ensureSafe(target, dest);
-    if (!existsSync(dest) || !upgrade) continue;
-    const bytes = managed.get('.sdd/workflows/' + name);
-    const current = digest(readFileSync(dest));
-    if (current !== digest(bytes)) {
-      if (oldManifest.files['.sdd/workflows/' + name] !== current) {
-        throw new Error('Activated workflow was customized: ' + rel + '; review manually');
-      }
-      pending.set(dest, bytes);
+    if (existsSync(dest) && digest(readFileSync(dest)) === old) removals.push(dest);
+  }
+  // v0.3 activated two workflows; v0.4 uses one pull_request job. Replace unedited copies.
+  if (upgrade) {
+    for (const name of ['sdd.yml', 'sdd-evidence.yml']) {
+      const dest = join(target, '.github/workflows', name);
+      if (!existsSync(dest) || digest(readFileSync(dest)) !== known('.sdd/workflows/' + name)) continue;
+      if (name === 'sdd.yml') pending.set(dest, managed.get('.sdd/ci/github-sdd.yml'));
+      else removals.push(dest);
     }
   }
 
   const settings = join(target, '.sdd/settings.json');
   ensureSafe(target, settings);
   if (!existsSync(settings)) pending.set(settings, readFileSync(join(template, '.sdd/settings.json')));
-  else if (JSON.parse(readFileSync(settings, 'utf8')).version !== 3) {
-    throw new Error('Legacy settings schema; migrate explicitly before installing v0.3');
+  else {
+    const current = JSON.parse(readFileSync(settings, 'utf8'));
+    if (current.version === 3) pending.set(settings, Buffer.from(JSON.stringify(migrateSettings(current), null, 2) + '\n'));
+    else if (current.version !== 4) throw new Error('Unsupported settings version ' + current.version + '; migrate manually');
   }
-  const yaml = join(target, 'openspec/config.yaml');
-  const yml = join(target, 'openspec/config.yml');
-  ensureSafe(target, yaml);
-  ensureSafe(target, yml);
-  if (!existsSync(yaml) && !existsSync(yml)) pending.set(yaml, readFileSync(join(template, '.sdd/openspec-config.yaml')));
+  const config = ['openspec/config.yaml', 'openspec/config.yml'].map(p => join(target, p));
+  config.forEach(p => ensureSafe(target, p));
+  if (!config.some(existsSync)) pending.set(config[0], readFileSync(join(template, '.sdd/openspec-config.yaml')));
 
-  const mainEntry = normalize(readFileSync(join(template, '.sdd/entry.md'), 'utf8')).trim();
   const blocks = new Map([
-    ['AGENTS.md', mainEntry],
-    ['.github/copilot-instructions.md', START + '\nFollow the SDD workflow in .agents/skills/sdd/SKILL.md.\n' + END],
+    ['AGENTS.md', normalize(readFileSync(join(template, '.sdd/entry.md'), 'utf8')).trim()],
     ['CLAUDE.md', START + '\n@AGENTS.md\n' + END],
   ]);
+  for (const [rel, old] of Object.entries(oldManifest?.blocks ?? {})) {
+    if (blocks.has(rel)) continue;
+    const dest = join(target, rel);
+    const text = existsSync(dest) ? normalize(readFileSync(dest, 'utf8')) : '';
+    const found = replaceBlock(text, '');
+    if (found && digest(Buffer.from(found.existing)) === old) {
+      const rest = (found.before.trimEnd() + '\n' + found.after.trimStart()).trim();
+      if (rest) pending.set(dest, Buffer.from(rest + '\n'));
+      else removals.push(dest);
+    }
+  }
   for (const [rel, block] of blocks) {
     const dest = join(target, rel);
     ensureSafe(target, dest);
     const old = existsSync(dest) ? normalize(readFileSync(dest, 'utf8')) : '';
     nextManifest.blocks[rel] = digest(Buffer.from(block));
     if (old.includes(START) || old.includes(END)) {
-      const first = old.indexOf(START);
-      const last = old.indexOf(END);
-      if (first < 0 || last <= first || old.split(START).length !== 2 || old.split(END).length !== 2) {
-        throw new Error('Malformed existing SDD block: ' + rel);
-      }
-      const existing = old.slice(first, last + END.length);
-      if (existing === block) continue;
-      if (!upgrade || oldManifest.blocks[rel] !== digest(Buffer.from(existing))) {
+      const found = replaceBlock(old, block);
+      if (!found) throw new Error('Malformed existing SDD block: ' + rel);
+      if (found.existing === block) continue;
+      if (!upgrade || oldManifest.blocks?.[rel] !== digest(Buffer.from(found.existing))) {
         throw new Error('Existing SDD instruction block differs: ' + rel);
       }
-      pending.set(dest, Buffer.from(old.slice(0, first) + block + old.slice(last + END.length)));
+      pending.set(dest, Buffer.from(found.before + block + found.after));
     } else {
       pending.set(dest, Buffer.from((old.trimEnd() + '\n\n' + block + '\n').trimStart()));
     }
@@ -123,7 +142,7 @@ export function install(target, upgrade = false) {
   const ignore = join(target, '.gitignore');
   ensureSafe(target, ignore);
   const previous = existsSync(ignore) ? normalize(readFileSync(ignore, 'utf8')) : '';
-  const additions = ['/.sdd/node_modules/', '/.sdd/results/'].filter(line => !previous.split('\n').includes(line));
+  const additions = ['/.sdd/node_modules/', '/.sdd/results/', '/.sdd/examples.json'].filter(line => !previous.split('\n').includes(line));
   if (additions.length) pending.set(ignore, Buffer.from(previous.trimEnd() + '\n\n' + additions.join('\n') + '\n'));
 
   const manifest = Buffer.from(JSON.stringify(nextManifest, null, 2) + '\n');
@@ -132,8 +151,9 @@ export function install(target, upgrade = false) {
     mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, content);
   }
+  for (const path of removals) rmSync(path);
   for (const path of ['openspec/specs', 'openspec/changes']) mkdirSync(join(target, path), { recursive: true });
-  return pending.size;
+  return { written: pending.size, removed: removals.length };
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
@@ -141,9 +161,9 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
     const [command, ...args] = process.argv.slice(2);
     if (command === 'init' || command === 'update') {
       if (args.length > 1) throw new Error('Usage: sdd ' + command + ' [target]');
-      const target = resolve(args[0] ?? '.');
-      const count = install(target, command === 'update');
-      console.log('Installed ' + count + ' files. Next: npm ci --prefix .sdd; review product baseline and activate separately.');
+      const result = install(resolve(args[0] ?? '.'), command === 'update');
+      console.log('SDD ' + command + ': ' + result.written + ' files written, ' + result.removed + ' removed. ' +
+        'Next: npm ci --prefix .sdd, set test_command in .sdd/settings.json, run node .sdd/sdd.ts validate.');
     } else {
       const cli = resolve('.sdd/sdd.ts');
       if (!existsSync(cli)) throw new Error('Run sdd init [target] first, then work from the product root.');

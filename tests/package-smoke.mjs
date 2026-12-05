@@ -25,10 +25,12 @@ try {
   const bin = join(consumer, 'node_modules/spec-driven-approach/bin/sdd.mjs');
   execFileSync(process.execPath, [bin, 'init', product], { stdio: 'inherit' });
   assert(existsSync(join(product, '.agents/skills/sdd/SKILL.md')));
+  assert(existsSync(join(product, '.claude/skills/sdd/SKILL.md')));
   assert(existsSync(join(product, '.sdd/package-lock.json')));
   runNpm(['ci', '--ignore-scripts', '--no-audit', '--no-fund'], join(product, '.sdd'));
   const status = JSON.parse(execFileSync(process.execPath, [join(product, '.sdd/sdd.ts'), '--root', product, 'status'], { encoding: 'utf8' }));
-  assert.equal(status.state, 'unconfigured');
+  assert.equal(status.testsConfigured, false);
+  assert.deepEqual(status.activeChanges, []);
   console.log('Packed distribution installed and executable.');
 } finally {
   rmSync(scratch, { recursive: true, force: true });

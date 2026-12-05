@@ -1,90 +1,83 @@
-# SpecDrivenApproach — portable SDD v0.3
+# SpecDrivenApproach — business-first SDD v0.4
 
-Develop a product through normal conversations with coding agents. OpenSpec owns living specifications, delta semantics, artifact dependencies and task progress. A small TypeScript layer adds scoped retrieval, stable IDs, traceability, actual test evidence and independent delivery checks.
+Let coding agents rebuild and evolve a product while the business stays under control.
 
-## Start here
+- **The specification is the business.** `openspec/specs` holds one folder per business capability (a process or area such as lending or membership). Requirements are business rules; scenarios are acceptance criteria (AC) with permanent IDs.
+- **Acceptance tests are the proof.** A test whose name contains an AC ID, e.g. `test('[LOAN-AC-001] rejects the sixth loan', ...)`, proves that criterion. Prefer end-to-end, black-box tests.
+- **Code is replaceable.** Refactor, re-architect or delete the implementation and rewrite it: as long as the acceptance tests pass, the business is intact. No code annotations, no implementation mapping.
 
-Requirements: Node.js 22.20+, npm, Git with full history. Product technology and model provider are unrestricted; the product must expose its own test command and test results. OpenSpec 2.3.0 is pinned. The package is private/unpublished.
+OpenSpec (pinned 2.3.0) owns living specs, change deltas and archives. A small TypeScript CLI adds stable IDs, business-level checks and one pull-request check. Node.js 22.20+ and Git are the only requirements; the product can use any stack.
 
-From a checkout of this distribution:
-
-```console
-node bin/sdd.mjs init /path/to/product
-```
-
-From the product root:
+## Install
 
 ```console
-npm ci --prefix .sdd
-node .sdd/sdd.ts status
+node bin/sdd.mjs init /path/to/product      # from a checkout of this repository
+cd /path/to/product && npm ci --prefix .sdd
 ```
 
-**Install is not activation.** Configure product paths and test execution; establish a reviewed baseline in a separate PR. Then activate the workflows and required checks. Follow [the adoption guide](docs/adoption.md). This supports existing products without requiring all legacy test mappings at once.
+Then set `test_command` in `.sdd/settings.json` so that it writes JUnit or TRX reports to `.sdd/results/`, run `node .sdd/sdd.ts validate`, and see [adoption](docs/adoption.md) for CI and existing products.
 
-## Daily use
+## Work with an agent
 
-Ask naturally: “Add an export feature”, “Fix the calculation”, “Plan the next change”, or “Continue the current task”. No slash command is mandatory. Read-only questions create no change.
+Ask in plain language. The installed skill (`.agents/skills/sdd/SKILL.md`, copied for Claude Code) tells the agent which path to take:
 
-| Work | Process |
+| Situation | What happens |
 | --- | --- |
-| Trivial, behavior-neutral | Direct change, applicable tests, reviewed SDD-Skip reason; no spec artifacts |
-| Meaningful internal refactor | Lightweight native skip_specs change, concise artifacts |
-| Changed product contract | Full OpenSpec delta, tests, verification and archive |
+| Question, analysis | `find` / `show`; nothing changes |
+| Code changes, business does not (refactor, fix, rewrite from scratch) | No artifacts. Change code, run `check` until every tested criterion passes |
+| Business rule or process changes | `new CHANGE` → proposal, requirement delta, tasks → acceptance tests → `check CHANGE` → `finish CHANGE` |
+| Planning only | A pull request containing just the change folder is a reviewable proposal |
 
-The agent uses a single [SDD skill](template/.agents/skills/sdd/SKILL.md) with generated discovery adapters for Codex/AGENTS.md, Copilot, Claude Code, OpenCode and Oh My Pi. Actual harness activation and token savings are not yet benchmarked.
+Rewrite example: delete `src/`, keep the acceptance tests, ask the agent to implement the product from the specification. `check` lists every failing criterion with its business rule; the agent works until it is green.
 
-## CLI reference
+## Commands
 
-Prefix commands with `node .sdd/sdd.ts` from the product root, or use the installed distribution bin.
+Run as `node .sdd/sdd.ts <command>` from the product root. Output is compact JSON.
 
 | Command | Purpose |
 | --- | --- |
-| `status --base main` | Derived state, next action, blockers; no replay |
-| `catalog "loan"`, `search "loan limit"` | Bounded capability and requirement discovery |
-| `show LOAN-BR-001`, `related LOAN-AC-001` | One requirement or related IDs |
-| `trace LOAN-BR-001`, `coverage` | Static navigation and summary, not proof |
-| `coverage --capability loan-policy` | Bounded mapping details |
-| `next-id LOAN AC` | Candidate ID from live/active/history; not a reservation |
-| `context --change raise-loan-limit` | Relevant paths and dependency hints |
-| `new CHANGE --base main` | Create and bind a native change |
-| `bind CHANGE --base main` | Bind an existing native change |
-| `instructions CHANGE specs` | Native artifact instructions |
-| `verify CHANGE`, `finish CHANGE` | Native archive preview, actual test execution, then archive |
-| `gate --base main` | Independent structural check of committed Git trees |
-| `evidence --base main` | Run product tests and verify fresh results for the committed head |
-| `reconcile --base main` | Preview safe canonical reconciliation; use --apply after review or --reopen for a conflicting delivery |
-| `validate`, `activate` | Check baseline and enable workflows explicitly |
+| `status` | Changes in progress, last check, next step |
+| `find "words"` | Capabilities and requirements matching words (metadata only) |
+| `show ID` / `show CAPABILITY` / `show CHANGE` | One rule with scenarios, a capability outline, or a change |
+| `check [--all]` | Run acceptance tests; report criteria that fail, are missing or untested |
+| `new CHANGE` | Start an OpenSpec change anchored to the base branch |
+| `check CHANGE` | Check code against the specs as they will be after the change |
+| `finish CHANGE` | Check, then archive the change into the living specs |
+| `rebase CHANGE [--resolved]` | After `git rebase`: reopen an archived change, list requirements changed meanwhile; re-anchor once merged |
+| `next-id DOMAIN KIND` | Next unused ID, e.g. `next-id LOAN AC` |
+| `validate` | Validate all living specs |
+| `examples [CHANGE]` | Write scenario example tables to `.sdd/examples.json` for tests (`check` does this too) |
+| `ci --base SHA` | The pull-request check (see below) |
+| `openspec ...` | The pinned OpenSpec CLI, e.g. `openspec instructions proposal --change X` |
 
-## Requirements and traceability
+## What is enforced
 
-```markdown
-### Requirement: [LOAN-BR-001] Concurrent loan limit
-The system SHALL reject new loans when a member has five active loans.
+`check`, `finish` and `ci` fail when:
 
-#### Scenario: [LOAN-AC-001] At the limit
-- **WHEN** a member with five active loans requests another loan
-- **THEN** the request is rejected
-```
+- a required acceptance criterion does not pass. Required = criteria changed on the branch, plus every criterion any test names in the base branch or in the pull request. Deleting or skipping such a test therefore fails; criteria nobody has tested yet are listed as `untested`, not failed (`check --all` or `require_all_criteria` requires every criterion);
+- a criterion is proven only by a test whose name is built at runtime: write the ID literally in the test or its data file, so that dropping the test is visible;
+- any test fails, the test command exits non-zero or is killed, or a test names an unknown or retired criterion;
+- living requirements changed without an archived OpenSpec change, or differ from base + archived change; the archived change's artifacts or tasks are incomplete;
+- an ID was removed without `REMOVED` or reused after retirement; the change has no valid base anchor, or a requirement it rewrites was changed on the base branch since.
 
-FR = functional requirement; BR = business rule; NFR = non-functional requirement; AC = acceptance criterion. IDs are permanent. Our bracketed format is a local convention, not a native OpenSpec stable-ID feature.
+**Tests of unchanged rules are protected.** When a test block of a criterion whose rule did not change is edited or removed (from the line naming the criterion to the next criterion), `check` and the PR summary show it; with `frozen_acceptance: true` it fails. New tests are always welcome. This stops a green result bought by loosening assertions during refactors and rewrites.
 
-```js
-// sdd:implements LOAN-BR-001
-export const canBorrow = active => active < 5;
+**Expected values can come from the specification.** A scenario may contain one Markdown examples table; `check` writes all tables to `.sdd/examples.json` (for a change: as they will be after it), and a test in any language reads the rows instead of repeating the numbers. When the business changes a value in the table, the test expects the new value immediately, and no test edit is needed.
 
-test('[LOAN-AC-001] rejects at limit', () => assert.equal(canBorrow(5), false));
-```
+When a criterion's wording changed but no test block naming it changed (from the line naming the criterion to the next criterion), the old test may still prove the old rule. `finish` stops until the test is updated or the agent confirms with `--confirm-tests`; CI shows it to the reviewer as a hint, because shared helpers or data files can legitimately carry the change.
 
-Implementation comments and test-name/trait literals are navigation only. Fresh JUnit or TRX results from the configured product test runner establish linked/executed/passed outcomes. A report cannot prove the adequacy of assertions; human review and protected product checks remain necessary. A change-bound manual attestation is explicitly reported as requiring review, not as automated proof.
+Scenarios that only a person can verify carry `- **MANUAL**: procedure`; they are not test-required and are listed in the pull-request summary for reviewers. Because the marker lives in the specification, adding it is itself a reviewed business change.
 
-## Read next
+The `ci` command runs in one `pull_request` job using the SDD tool and settings from the **base** branch, so a pull request cannot weaken its own check. It runs the acceptance tests once and writes a summary (changed business rules, failing criteria, manual checks, review hints) to the job summary. Workflow files must be protected by CODEOWNERS.
 
-- [Adopt, configure and protect a product](docs/adoption.md)
+Not proven by any tool: that a test's assertions really express its criterion, that unspecified behavior did not change, or how agents behave. Review and the [evaluation protocol](docs/evaluation.md) cover those.
+
+## More
+
+- [Adoption, CI and migration from v0.3](docs/adoption.md)
 - [Architecture and decisions](docs/architecture.md)
-- [Runnable library example](examples/library/README.md)
-- [Review findings and regressions](docs/review-resolution.md)
+- [Library example](examples/library/README.md)
+- [Review findings and how v0.4 resolves them](docs/review-resolution.md)
 - [Live-agent evaluation protocol](docs/evaluation.md)
 
-Run `npm ci`, `npm run typecheck`, `npm test`. Distribution CI covers Windows and Ubuntu, with real OpenSpec.
-
-The tool is a guardrail, not an authorization boundary, context sandbox, semantic proof or replacement for product CI. See the architecture and adoption guide for exact guarantees.
+Development: `npm ci`, `npm run typecheck`, `npm test`, `npm run test:package`.

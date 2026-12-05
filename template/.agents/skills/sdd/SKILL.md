@@ -1,36 +1,45 @@
 ---
 name: sdd
-description: Guide product development from normal conversation using living specs, scoped retrieval, stable requirement IDs, traceable verification and native OpenSpec.
+description: Business-requirement driven development for this repository. Use for any feature, bug fix, refactor, rewrite or question about how the product should behave. Business rules live in openspec/specs; acceptance tests named with criterion IDs prove them; `sdd check` shows which business criteria the code meets.
 ---
 
-# Product delivery
+# Business-first delivery
 
-Work from the product Git root. Use `node .sdd/sdd.ts <command>` (or installed `sdd`). Read-only questions need no change.
+The specification describes the business: one folder per business capability in `openspec/specs`, requirements as business rules, scenarios as acceptance criteria (AC). A test whose name contains an AC ID, e.g. `test('[LOAN-AC-001] rejects the sixth loan', ...)`, proves that criterion. Code and architecture are replaceable; the requirements and their acceptance tests are the contract.
 
-## 1. Discover and classify
+Run commands from the repository root as `node .sdd/sdd.ts <command>`. Output is compact JSON.
 
-Run `status --base TARGET` and inspect Git status/diff. Resume the matching change; never silently replace an active change. If unconfigured, configure and review the baseline before claiming protected delivery. Use `catalog`, `search`, `show ID`, `trace ID` and `related ID` to retrieve relevant requirements and navigation. Search synonyms, inspect source/tests, and expand on actual dependencies. Read relevant full specs where interactions matter. Archives are opt-in history, not baseline truth. Delegate IDs and paths, not chat history.
+## Understand
 
-Choose the least ceremony that preserves the contract:
+- `status` — what is in progress and the next step.
+- `find "words"` — business capabilities and requirements matching the words.
+- `show CAPABILITY` — the requirements of one capability (titles and AC IDs); `show ID` — one rule with its scenarios.
+- Read a whole spec file only when rules interact. Archives are history, not requirements.
 
-- **Direct:** comments, formatting and genuinely behavior-neutral trivial changes. No change artifacts; inspect requirements if relevant, run appropriate product tests, use a commit trailer `SDD-Skip: specific reason` and request review. No spec/changes/policy edits. A declaration is not proof of neutrality.
-- **Lightweight:** meaningful internal refactor or other technical change preserving contracts. Native `skip_specs: true`, concise proposal/design/tasks, no invented requirements.
-- **Full:** new or changed product contracts. Native proposal, delta, design and tasks. Create with `new CHANGE --base TARGET` (or `bind CHANGE --base TARGET` for native-created changes). Follow `status` and `instructions CHANGE ARTIFACT`.
+Questions and analysis change nothing.
 
-Use a draft PR for proposal-only review; it must change only the active change directory and must not be merged as a draft. Obtain user approval for ambiguous, significant or breaking decisions. Planning-only stops before implementation. Split independently approved follow-ups instead of archiving incomplete work.
+## Decide: does the business change?
 
-## 2. Specify
+**No — the code changes, the business does not** (refactor, bug fix that restores specified behavior, new architecture, rewrite from scratch): create no change artifacts. Work, then run `check` until it passes. `check` lists every failing criterion with its business rule.
 
-Keep durable flat capabilities; use native ADDED/MODIFIED/REMOVED/RENAMED semantics. Heading convention: `### Requirement: [DOMAIN-BR-001] Title` (FR/BR/NFR), `#### Scenario: [DOMAIN-AC-001] Title`. Use `next-id DOMAIN KIND` for candidates; never renumber or recycle. Preserve full requirement and scenario names when modifying; use native rename/retirement semantics. OpenSpec refuses a MODIFIED that drops a scenario: deliberate retirement requires a reviewed native-compatible change, never bypass it. Cite related IDs as `[DOMAIN-BR-002]` in specs where a real dependency exists. Optional `context.json` with `{"read":["unchanged-capability"]}` only when needed. For explicit Purpose-only edits use `x-sdd-purpose` in change metadata. Do not edit canon directly.
+A rewrite works the same way: delete what you replace, keep the acceptance tests, implement until `check` is green. Before deleting, run `check --all`: criteria without a test are not protected, so add their acceptance tests first or tell the user. The acceptance tests define how the system is started and called (commands, endpoints, data shapes); read them before designing the new implementation, and do not change their assertions.
 
-## 3. Implement and verify
+**Yes — a business rule, process step or outcome is new or different** (including a bug in behavior the spec does not describe yet):
 
-Run `context --change CHANGE`; read the returned delta and relevant canonical requirements. Implement small vertical changes; source markers `// sdd:implements DOMAIN-BR-001` are navigation. For commentless configuration use optional `.sdd/implementation-links.json` with ID-to-path references. NFRs need not have artificial single-file markers. Identify actual tests by AC ID in the test name or supported runner metadata, e.g. `test('[DOMAIN-AC-001] rejects at limit', ...)`. No dummy links or obsolete test comments. Use real assertions and product CI.
+1. `new CHANGE` (kebab-case, e.g. `raise-loan-limit`). Write `proposal.md` (business why), the requirement delta under `specs/<capability>/spec.md` (`## ADDED|MODIFIED|REMOVED Requirements`) and `tasks.md`. Templates: `openspec instructions <artifact> --change CHANGE`.
+2. Write rules in business language. New IDs: `next-id LOAN BR` / `next-id LOAN AC`. Never reuse or renumber IDs. For MODIFIED copy the whole current requirement with all scenarios, then edit.
+3. Ask the user to confirm the proposal when the rule is ambiguous, significant or breaking. For planning only, stop here; a pull request with just the change folder is a valid proposal.
+4. Write or update acceptance tests named with the AC IDs (prefer end-to-end, black-box tests through public interfaces). Write each ID literally in the test or its data file, never assembled at runtime. For rules with numbers, put an examples table in the scenario and let the test read its rows from `.sdd/examples.json` (`check` writes it; `examples CHANGE` for running tests by hand). Implement. Tick tasks as you complete them.
+5. `check CHANGE` evaluates the code against the specs as they will be after the change. Repeat until it passes. Treat `reviewHints` seriously: a criterion whose wording changed needs a test that asserts the new rule.
+6. `finish CHANGE` checks again and archives the change into the living specs. If it lists `writePurpose`, replace that new capability's placeholder Purpose with what the capability is for in business terms (a full sentence; OpenSpec requires at least 50 characters). Commit code, tests, `openspec/specs` and the archive together.
 
-Manual-only verification is exceptional: `x-sdd-manual` in the change metadata records affected ID, reason, actual procedure, performer, date and result. This is a declaration requiring human review, never automated proof. Run product tests, address failures, complete required review and tick tasks only when done. Verification checks actual configured test command and fresh reports; do not manufacture evidence.
+A criterion that only a person can verify gets `- **MANUAL**: how to verify` in its scenario; reviewers confirm it in the pull request. Do not use it to skip writing a test.
 
-## 4. Finish and resume
+## Rules
 
-Run `finish CHANGE` to verify and archive. Optionally run `verify CHANGE` for a preview before finishing. Resolve blockers. Inspect Git diff; never bypass task checks, edit canonical requirements directly, or discard unrelated work. If interrupted after archive, `status --base TARGET` returns commit-and-gate. Commit product, tests, living specs and archive together; `gate --base TARGET` checks committed Git trees and structural integrity. `evidence --base TARGET` executes configured product tests for the committed head. Required protected CI independently performs these checks. If stale base, rebase; `reconcile --base TARGET` previews safe replay, `--apply` writes only after explicit review on a clean branch. For same-ID conflicts preview `reconcile --reopen --base TARGET`, explicitly apply reopening after review, refresh the delta/tasks and resolve conflicts before `bind --rebind`. Never blindly overwrite a conflicting delta. Report evidence and any limitations; no merge without permission.
-
-This skill is guidance, not a context sandbox or semantic proof. Preserve repository-specific testing, review, security and approval rules.
+- Never edit `openspec/specs` directly for rule changes; use a change. Typos and Purpose text may be edited directly.
+- Do not weaken, skip or delete an acceptance test to make `check` pass. Editing the test of a rule that did not change is reported to reviewers (and may fail the check). If a criterion is wrong, change the business rule through a change and say so. Adding tests is always fine.
+- Keep how tests reach the system (HTTP calls, commands, UI steps) in a small driver; when the interface changes, change the driver, not the assertions.
+- After `git rebase` of a branch with a change: `rebase CHANGE`. If it lists requirements, someone else changed the same business rule: ask the user how the two changes combine, write that into your delta, then `rebase CHANGE --resolved` and `check CHANGE`.
+- `finish` stops when a criterion's wording changed but its test did not. Update the test to assert the new rule; use `--confirm-tests` only when the test already does (e.g. through shared test data).
+- Report the `check` result; never claim completion when it fails.

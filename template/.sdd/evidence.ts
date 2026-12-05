@@ -1,18 +1,18 @@
-import { existsSync, lstatSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, lstatSync, readFileSync, readdirSync, rmSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { SaxesParser } from 'saxes';
 import { check } from './requirements.ts';
 import type { Catalog } from './requirements.ts';
-import type { Settings } from './trace.ts';
+import { RESULTS } from './core.ts';
+import type { Settings } from './core.ts';
 
 type Outcome = 'passed' | 'failed' | 'skipped';
-type TestResult = { name: string; ids: string[]; outcome: Outcome };
-export type Manual = { reason: string; procedure: string; performed_by: string; date: string; result: 'passed' };
-const AC = /\b[A-Z][A-Z0-9-]*-AC-\d{3,}\b/g;
+export type TestResult = { name: string; ids: string[]; outcome: Outcome };
+export const AC_TOKEN = /\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-AC-\d{3,}\b/g;
 
 function ids(text: string): string[] {
-  return [...new Set(text.match(AC) ?? [])];
+  return [...new Set(text.match(AC_TOKEN) ?? [])];
 }
 
 function attr(tag: { attributes: Record<string, unknown> }, name: string): string {
@@ -20,7 +20,7 @@ function attr(tag: { attributes: Record<string, unknown> }, name: string): strin
   return typeof value === 'string' ? value : '';
 }
 
-/** JUnit test names/properties and TRX names/categories. No external entities or DTDs. */
+/** JUnit test names/properties and TRX names/categories/traits. DTDs are rejected. */
 export function parseReport(xml: string): TestResult[] {
   const results: TestResult[] = [];
   const definitions = new Map<string, string[]>();
@@ -39,8 +39,10 @@ export function parseReport(xml: string): TestResult[] {
       const testName = attr(tag, 'name');
       check(testName, 'JUnit testcase missing name');
       const status = attr(tag, 'status').toLowerCase();
-      current = { name: testName, ids: ids(testName + ' ' + attr(tag, 'classname')),
-        outcome: ['notrun', 'disabled', 'skipped', 'notexecuted'].includes(status) ? 'skipped' : 'passed' };
+      current = {
+        name: testName, ids: ids(testName + ' ' + attr(tag, 'classname')),
+        outcome: ['notrun', 'disabled', 'skipped', 'notexecuted'].includes(status) ? 'skipped' : 'passed',
+      };
     } else if (current && (name === 'failure' || name === 'error')) {
       current.outcome = 'failed';
     } else if (current && name === 'skipped' && current.outcome !== 'failed') {
@@ -84,85 +86,90 @@ export function parseReport(xml: string): TestResult[] {
     item.result.ids = [...new Set([...item.result.ids, ...(definitions.get(item.testId) ?? [])])];
     results.push(item.result);
   }
-  check(results.length > 0, 'Test report contains no testcase results');
   return results;
 }
 
-export function manualRecords(value: unknown, catalog: Catalog, changed: Set<string>): Map<string, Manual> {
-  const result = new Map<string, Manual>();
-  if (value === undefined) return result;
-  check(value && typeof value === 'object' && !Array.isArray(value), 'x-sdd-manual must be a mapping');
-  for (const [id, raw] of Object.entries(value)) {
-    const entry = raw as Manual;
-    check(catalog.get(id)?.kind === 'AC' && changed.has(id), 'Manual attestation must refer to an affected current AC: ' + id);
-    check(entry && typeof entry.reason === 'string' && entry.reason.trim().length >= 10 &&
-      typeof entry.procedure === 'string' && entry.procedure.trim().length >= 10 &&
-      typeof entry.performed_by === 'string' && entry.performed_by.trim().length >= 3 &&
-      typeof entry.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(entry.date) &&
-      Number.isFinite(Date.parse(entry.date + 'T00:00:00Z')) &&
-      new Date(entry.date + 'T00:00:00Z').toISOString().slice(0, 10) === entry.date &&
-      entry.date <= new Date().toISOString().slice(0, 10) && entry.result === 'passed',
-      'Manual AC requires reason, performed procedure, actor, date and result: ' + id);
-    result.set(id, entry);
-  }
-  return result;
+function reportFiles(dir: string): string[] {
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+    const path = join(dir, entry.name);
+    check(!entry.isSymbolicLink(), 'Symlink in test results: ' + path);
+    if (entry.isDirectory()) return reportFiles(path);
+    return /\.(xml|trx)$/i.test(entry.name) ? [path] : [];
+  });
 }
 
-export function checkEvidence(
-  results: TestResult[],
-  catalog: Catalog,
-  required: Set<string>,
-  manual: Map<string, Manual>,
-) {
-  const errors: string[] = [];
-  const passed = new Set<string>();
-  const executed = new Set<string>();
-  const linked = new Set<string>();
-  for (const test of results) {
-    if (test.outcome === 'failed') errors.push('Failed test: ' + test.name);
-    for (const id of test.ids) {
-      if (catalog.get(id)?.kind !== 'AC') {
-        errors.push('Test report references unknown/retired AC: ' + id);
-        continue;
-      }
-      linked.add(id);
-      if (test.outcome !== 'skipped') executed.add(id);
-      if (test.outcome === 'passed') passed.add(id);
-    }
-  }
-  for (const id of required) {
-    if (!passed.has(id) && !manual.has(id)) errors.push('No passed test for AC: ' + id);
-  }
-  return { errors, linked, executed, passed, manualReviewRequired: [...manual.keys()] };
-}
+export type TestRun = { ran: boolean; problem?: string };
 
-/** Run the configured argv directly (no shell), deleting stale reports first. */
-export function executeTests(root: string, config: Settings): TestResult[] {
-  if (!config.test_command.length) return [];
-  check(config.test_reports.length, 'Configured test command requires at least one report path');
-  for (const path of config.test_reports) {
-    const full = join(root, path);
-    // Reports are confined to the ignored .sdd/results subtree by settings validation.
-    if (existsSync(full)) {
-      check(lstatSync(full).isFile(), 'Report must be a regular file: ' + path);
-      rmSync(full);
-    }
-    mkdirSync(dirname(full), { recursive: true });
+/**
+ * Run the configured acceptance test command (argv, no shell) into a clean results directory.
+ * A non-zero exit or a signal is a failure even when reports were written: a later suite may have
+ * aborted before producing its report. Available reports are still evaluated for diagnostics.
+ */
+export function runTests(root: string, config: Settings): TestRun {
+  if (!config.test_command.length) return { ran: false };
+  const results = join(root, RESULTS);
+  if (existsSync(results)) {
+    check(lstatSync(results).isDirectory(), RESULTS + ' must be a directory');
+    rmSync(results, { recursive: true, force: true });
   }
+  mkdirSync(results, { recursive: true });
   const [command, ...args] = config.test_command;
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
-  const result = spawnSync(command === 'node' ? process.execPath : command, args, {
-    cwd: root, env, stdio: 'inherit', timeout: 15 * 60 * 1000, windowsHide: true,
+  // Test output goes to stderr so stdout stays a small JSON result for agents.
+  const run = spawnSync(command === 'node' ? process.execPath : command, args, {
+    cwd: root, env, stdio: ['ignore', 2, 2], timeout: config.test_timeout_minutes * 60_000,
+    windowsHide: true, shell: process.platform === 'win32' && command !== 'node',
   });
-  if (result.error) throw result.error;
-  check(result.status === 0, 'Product test command failed: ' + result.status);
-  const results: TestResult[] = [];
-  for (const path of config.test_reports) {
-    const full = join(root, path);
-    check(existsSync(full) && lstatSync(full).isFile(), 'Missing fresh test report: ' + path);
-    check(lstatSync(full).size <= 32 * 1024 * 1024, 'Test report exceeds 32 MiB: ' + path);
-    results.push(...parseReport(readFileSync(full, 'utf8')));
+  if (run.error && !run.signal) throw run.error;
+  if (run.signal) return { ran: true, problem: 'Acceptance test command was terminated (' + run.signal + '); limit is test_timeout_minutes = ' + config.test_timeout_minutes };
+  if (run.status !== 0) return { ran: true, problem: 'Acceptance test command exited with code ' + run.status };
+  return { ran: true };
+}
+
+export function hasReports(root: string): boolean {
+  return reportFiles(join(root, RESULTS)).length > 0;
+}
+
+export function readReports(root: string): TestResult[] {
+  const files = reportFiles(join(root, RESULTS));
+  check(files.length, 'No JUnit/TRX reports in ' + RESULTS + '/. Configure test_command to write them there (see .sdd/settings.json).');
+  return files.flatMap(path => {
+    check(lstatSync(path).size <= 64 * 1024 * 1024, 'Test report exceeds 64 MiB: ' + path);
+    return parseReport(readFileSync(path, 'utf8'));
+  });
+}
+
+export type Verdict = 'passed' | 'failed' | 'skipped' | 'missing';
+export type Evaluation = {
+  verdicts: Map<string, Verdict>;
+  failedTests: string[];
+  unknown: string[];
+  pending: string[];
+};
+
+/**
+ * Per acceptance criterion: passed only if at least one test naming it passed and none failed.
+ * `pending` are IDs that belong to not-yet-archived changes (fine); `unknown` are typos or retired IDs.
+ */
+export function evaluate(results: TestResult[], catalog: Catalog, pendingIds: Set<string>): Evaluation {
+  const verdicts = new Map<string, Verdict>();
+  const failedTests: string[] = [];
+  const unknown = new Set<string>();
+  const pending = new Set<string>();
+  for (const entry of catalog.values()) if (entry.kind === 'AC') verdicts.set(entry.id, 'missing');
+  const rank: Record<Verdict, number> = { missing: 0, skipped: 1, passed: 2, failed: 3 };
+  for (const test of results) {
+    if (test.outcome === 'failed') failedTests.push(test.name);
+    for (const id of test.ids) {
+      if (!verdicts.has(id)) {
+        (pendingIds.has(id) ? pending : unknown).add(id);
+        continue;
+      }
+      const next: Verdict = test.outcome;
+      if (rank[next] > rank[verdicts.get(id)!]) verdicts.set(id, next);
+    }
   }
-  return results;
+  return { verdicts, failedTests, unknown: [...unknown].sort(), pending: [...pending].sort() };
 }
