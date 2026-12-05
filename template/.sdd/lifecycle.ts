@@ -267,7 +267,10 @@ export function status(root: string) {
       return { id, stage: 'blocked', problem: (error as Error).message.slice(0, 1000) };
     }
   });
-  const pendingArchive = git(root, 'status', '--porcelain', '--', ARCHIVE, 'openspec/specs').trim();
+  let pendingArchive = '';
+  let repository = true;
+  try { pendingArchive = git(root, 'status', '--porcelain', '--', ARCHIVE, 'openspec/specs').trim(); }
+  catch { repository = false; }
   const lastPath = join(root, RESULTS, 'last-check.json');
   const last = file(lastPath) ? JSON.parse(readFileSync(lastPath, 'utf8')) : undefined;
   return {
@@ -275,7 +278,8 @@ export function status(root: string) {
     activeChanges: active,
     uncommittedDelivery: Boolean(pendingArchive),
     lastCheck: last ? { at: last.at, change: last.change, result: last.result, acceptance: last.acceptance } : null,
-    next: pendingArchive ? 'Commit the delivered change (code, tests, specs, archive)'
+    next: !repository ? 'Initialize a Git repository: SDD compares changes against Git history'
+      : pendingArchive ? 'Commit the delivered change (code, tests, specs, archive)'
       : active.length ? 'Continue a change above, or work code-only and run sdd check'
         : 'Code-only work: change code, run sdd check. Business change: sdd new CHANGE',
   };
