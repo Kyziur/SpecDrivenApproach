@@ -9,7 +9,7 @@ import {
 } from './core.ts';
 import { check, headingIds, lookup, references, requirementId, search, visibleLines } from './requirements.ts';
 import { nextId, touchedByDelta } from './history.ts';
-import { bounded, checkCommand, ci, finish, newChange, rebase, status } from './lifecycle.ts';
+import { baseline, bounded, checkCommand, ci, finish, newChange, rebase, status } from './lifecycle.ts';
 
 function purposeOf(path: string): string {
   const lines = visibleLines(read(path));
@@ -99,12 +99,14 @@ Change the business
   new CHANGE                 start an OpenSpec change (proposal, requirement delta, tasks)
   check CHANGE               check the code against the specs as they will be after CHANGE
   finish CHANGE              check, then archive CHANGE into the living specs
-  rebase CHANGE              after git rebase: re-anchor (or reopen) CHANGE on the new base
+  rebase CHANGE [--resolved] after git rebase: reopen if archived, list requirements changed on the
+                             base; re-anchor once they are merged into the delta
 
 Other
   next-id DOMAIN KIND        next free ID, e.g. next-id LOAN AC
   validate                   validate all living specs
-  ci --base SHA [--report-only]   pull-request check (base-owned)
+  ci --base SHA [--baseline FILE] [--report-only]   pull-request check (base-owned)
+  baseline --out FILE        record which criteria pass on this commit (CI, base branch)
   openspec ARGS...           run the pinned OpenSpec CLI`;
 
 export function main(argv = process.argv.slice(2)) {
@@ -128,7 +130,10 @@ export function main(argv = process.argv.slice(2)) {
     }
     const { values, positionals } = parseArgs({
       args, allowPositionals: true,
-      options: { base: { type: 'string' }, all: { type: 'boolean' }, 'report-only': { type: 'boolean' }, limit: { type: 'string' } },
+      options: {
+        base: { type: 'string' }, all: { type: 'boolean' }, 'report-only': { type: 'boolean' }, limit: { type: 'string' },
+        resolved: { type: 'boolean' }, baseline: { type: 'string' }, out: { type: 'string' },
+      },
     });
     const [command, ...rest] = positionals;
     const one = () => {
@@ -152,7 +157,11 @@ export function main(argv = process.argv.slice(2)) {
         break;
       }
       case 'finish': out = finish(root, one()); break;
-      case 'rebase': out = rebase(root, one(), values.base); break;
+      case 'rebase': out = rebase(root, one(), values.base, values.resolved); break;
+      case 'baseline':
+        check(values.out, 'Usage: sdd baseline --out FILE');
+        out = baseline(root, resolve(values.out));
+        break;
       case 'next-id':
         check(rest.length === 2, 'Usage: sdd next-id DOMAIN KIND');
         out = nextId(root, rest[0], rest[1]);
@@ -160,7 +169,7 @@ export function main(argv = process.argv.slice(2)) {
       case 'validate': out = validate(root); break;
       case 'ci': {
         check(values.base, 'Usage: sdd ci --base SHA');
-        const result = ci(root, values.base, values['report-only']);
+        const result = ci(root, values.base, values['report-only'], values.baseline === undefined ? undefined : resolve(values.baseline));
         out = result;
         break;
       }

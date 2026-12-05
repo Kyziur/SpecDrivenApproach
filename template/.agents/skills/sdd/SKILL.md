@@ -28,7 +28,7 @@ Questions and analysis change nothing.
 2. Write rules in business language. New IDs: `next-id LOAN BR` / `next-id LOAN AC`. Never reuse or renumber IDs. For MODIFIED copy the whole current requirement with all scenarios, then edit.
 3. Ask the user to confirm the proposal when the rule is ambiguous, significant or breaking. For planning only, stop here; a pull request with just the change folder is a valid proposal.
 4. Write or update acceptance tests named with the AC IDs (prefer end-to-end, black-box tests through public interfaces). Implement. Tick tasks as you complete them.
-5. `check CHANGE` evaluates the code against the specs as they will be after the change. Repeat until it passes.
+5. `check CHANGE` evaluates the code against the specs as they will be after the change. Repeat until it passes. Treat `reviewHints` seriously: a criterion whose wording changed needs a test that asserts the new rule.
 6. `finish CHANGE` checks again and archives the change into the living specs. Commit code, tests, `openspec/specs` and the archive together.
 
 A criterion that only a person can verify gets `- **MANUAL**: how to verify` in its scenario; reviewers confirm it in the pull request. Do not use it to skip writing a test.
@@ -37,5 +37,5 @@ A criterion that only a person can verify gets `- **MANUAL**: how to verify` in 
 
 - Never edit `openspec/specs` directly for rule changes; use a change. Typos and Purpose text may be edited directly.
 - Do not weaken, skip or delete an acceptance test to make `check` pass. If a criterion is wrong, change the business rule through a change and say so.
-- After `git rebase` of a branch with a change: `rebase CHANGE`, merge any requirement it lists into your delta, then `check CHANGE`.
+- After `git rebase` of a branch with a change: `rebase CHANGE`. If it lists requirements, merge their current wording into your delta, then `rebase CHANGE --resolved` and `check CHANGE`.
 - Report the `check` result; never claim completion when it fails.

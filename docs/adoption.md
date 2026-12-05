@@ -46,13 +46,13 @@ For an existing product: describe current behavior, give every requirement and s
 
 ## 4. Enable the pull-request check
 
-Copy `.sdd/ci/github-sdd.yml` to `.github/workflows/sdd.yml` in a pull request after the baseline is on the main branch. Add whatever your acceptance tests need (SDKs, services, app start) at the marked step. Then:
+Copy `.sdd/ci/github-sdd.yml` to `.github/workflows/sdd.yml` in a pull request after the baseline is on the main branch. Set the `push` branch to your base branch and add whatever your acceptance tests need (SDKs, services, app start) at the marked step. The workflow runs on pull requests (the check) and on pushes to the base branch (it records which criteria pass, in the Actions cache keyed by commit). Then:
 
 - require the `sdd` check and up-to-date branches;
 - protect `.github/workflows/`, `.sdd/` and `openspec/config.yaml` with CODEOWNERS (a pull request can edit workflow files; settings and the tool are always taken from the base branch);
 - draft pull requests run in report-only mode.
 
-Other CI systems: check out the base commit's `.sdd/` separately, `npm ci --prefix` it, and run `node <base>/.sdd/sdd.ts ci --root <checkout> --base <base-sha>` with full Git history.
+Other CI systems: check out the base commit's `.sdd/` separately, `npm ci --prefix` it, and run `node <base>/.sdd/sdd.ts ci --root <checkout> --base <base-sha> --baseline <ledger>` with full Git history. Produce the ledger on the base branch with `sdd baseline --out <ledger>` and store it by commit SHA in any cache or artifact store.
 
 ## 5. Update
 

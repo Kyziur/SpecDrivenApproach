@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { git, metadata, saveMetadata, catalogOf } from '../template/.sdd/core.ts';
-import { checkCommand, finish, newChange, rebase, status, ci } from '../template/.sdd/lifecycle.ts';
+import { baseline, checkCommand, finish, newChange, rebase, status, ci } from '../template/.sdd/lifecycle.ts';
 import { find, show, validate } from '../template/.sdd/sdd.ts';
 import { parseSpec, buildCatalog, checkContinuity, sameRequirements } from '../template/.sdd/requirements.ts';
 import { nextId } from '../template/.sdd/history.ts';
@@ -31,15 +31,18 @@ function install(target: string, command = 'init', bin = join(ROOT, 'bin/sdd.mjs
 
 const TEST_COMMAND = ['node', '--test', '--test-reporter=junit', '--test-reporter-destination=.sdd/results/junit.xml', 'tests/library.test.mjs'];
 
+type Options = { testCommand?: string[]; prepare?: (root: string) => void };
+
 /** The library example on `main`, with its prepared change waiting on a `feature` branch. */
-function fixture() {
+function fixture(options: Options = {}) {
   const temp = scratch();
   const root = join(temp, 'product');
   cpSync(join(ROOT, 'examples/library'), root, { recursive: true });
   install(root);
   writeFileSync(join(root, '.sdd/settings.json'), JSON.stringify({
-    version: 4, base_branch: 'main', test_command: TEST_COMMAND, test_timeout_minutes: 5, acceptance_paths: [],
+    version: 4, base_branch: 'main', test_command: options.testCommand ?? TEST_COMMAND, test_timeout_minutes: 5, acceptance_paths: [],
   }));
+  options.prepare?.(root);
   const change = join(root, 'openspec/changes/raise-loan-limit');
   const spec = join(root, 'openspec/specs/loan-policy/spec.md');
   const src = join(root, 'src/library.mjs');
@@ -204,9 +207,8 @@ test('business change: a changed criterion needs a changed test, then finish arc
   f.restoreChange();
   assert.equal(status(f.root).activeChanges[0].stage, 'implement');
   const early = checkCommand(f.root, 'raise-loan-limit').result;
-  assert.equal(early.result, 'fail');
-  assert.match(JSON.stringify(early.problems), /LOAN-AC-001 changed but no test naming it changed/);
-  assert.throws(() => finish(f.root, 'raise-loan-limit'), /Tasks not complete/);
+  assert.match(JSON.stringify(early.reviewHints), /LOAN-AC-001 changed but no file naming it changed/);
+  assert.throws(() => finish(f.root, 'raise-loan-limit'), /tasks not complete/);
   f.implement();
   f.tick();
   assert.equal(checkCommand(f.root, 'raise-loan-limit').result.result, 'pass');
@@ -292,9 +294,25 @@ test('a rule changed on main after the change started is flagged; rebase re-anch
   f.implement();
   const flagged = checkCommand(f.root, 'raise-loan-limit').result;
   assert.match(JSON.stringify(flagged.problems), /changed on the base branch after this change was written: LOAN-BR-001/);
+  const old = metadata(f.change)['x-sdd-base'];
   const rebased = rebase(f.root, 'raise-loan-limit', 'main');
   assert.deepEqual(rebased.review.map(x => x.id), ['LOAN-BR-001']);
+  assert.equal(rebased.anchored, false);
+  assert.equal(metadata(f.change)['x-sdd-base'], old, 'an interrupted session must still see the conflict');
+  assert.match(JSON.stringify(checkCommand(f.root, 'raise-loan-limit').result.problems), /changed on the base branch/);
+  assert.equal(rebase(f.root, 'raise-loan-limit', 'main', true).anchored, true);
   assert.doesNotMatch(JSON.stringify(checkCommand(f.root, 'raise-loan-limit').result.problems ?? ''), /changed on the base branch/);
+
+  const g = fixture();
+  g.restoreChange();
+  const meta = metadata(g.change);
+  delete meta['x-sdd-base'];
+  saveMetadata(g.change, meta);
+  g.implement();
+  g.tick();
+  assert.throws(() => finish(g.root, 'raise-loan-limit'), /no valid base anchor/);
+  saveMetadata(g.change, { ...meta, 'x-sdd-base': '0'.repeat(40) });
+  assert.throws(() => finish(g.root, 'raise-loan-limit'), /no valid base anchor/);
 });
 
 test('rebase reopens a change already archived on the branch and restores base specs', () => {
@@ -335,4 +353,64 @@ test('parser rejects headings without IDs and duplicate IDs', () => {
   const notify = join(f.root, 'openspec/specs/notifications/spec.md');
   writeFileSync(notify, read(notify).replace('NOTIFY-FR-001', 'LOAN-BR-001'));
   assert.throws(() => buildCatalog(new Map([['loan-policy', f.spec], ['notifications', notify]])), /Duplicate stable ID/);
+});
+
+/* ---------- second review of v0.4 ---------- */
+
+test('a non-zero exit of the test command fails even when its reports pass', () => {
+  const f = fixture({
+    testCommand: ['node', 'scripts/acceptance.mjs'],
+    prepare: root => {
+      mkdirSync(join(root, 'scripts'));
+      writeFileSync(join(root, 'scripts/acceptance.mjs'), [
+        "import { spawnSync } from 'node:child_process';",
+        "spawnSync(process.execPath, " + JSON.stringify(TEST_COMMAND.slice(1)) + ", { stdio: 'inherit' });",
+        'process.exit(23); // a later suite aborted before writing its report',
+      ].join('\n') + '\n');
+    },
+  });
+  const local = checkCommand(f.root).result;
+  assert.equal(local.result, 'fail');
+  assert.equal(local.acceptance.passed, 3, 'available reports are still evaluated');
+  assert.match(JSON.stringify(local.problems), /exited with code 23/);
+  writeFileSync(f.src, read(f.src) + '\n// refactor\n');
+  f.commit('code-only');
+  assert.throws(() => ci(f.root, 'main'), /exited with code 23/);
+});
+
+test('ci rejects an archived change whose tasks are not complete', () => {
+  const f = fixture();
+  f.restoreChange();
+  f.implement();
+  f.tick();
+  finish(f.root, 'raise-loan-limit');
+  const archive = join(f.root, 'openspec/changes/archive');
+  const tasks = join(archive, readdirSync(archive)[0], 'tasks.md');
+  writeFileSync(tasks, read(tasks).replaceAll('[x]', '[ ]'));
+  f.commit('deliver with unchecked tasks');
+  assert.throws(() => ci(f.root, 'main'), /tasks not complete/);
+});
+
+test('an empty run reports every automated criterion as untested', () => {
+  const f = fixture({ testCommand: [], prepare: root => rmSync(join(root, 'tests'), { recursive: true }) });
+  const result = checkCommand(f.root).result;
+  assert.equal(result.result, 'pass');
+  assert.deepEqual(result.acceptance, { total: 3, passed: 0, required: 0, untested: 3 });
+});
+
+test('criteria proven only by reports stay required through the base-branch ledger', () => {
+  const dynamic = (root: string) => {
+    const tests = join(root, 'tests/library.test.mjs');
+    writeFileSync(tests, read(tests).replace("test('[LOAN-AC-002] accept", "test('[' + ['LOAN', 'AC', '002'].join('-') + '] accept"));
+  };
+  const f = fixture({ prepare: dynamic });
+  const ledgerFile = join(f.temp, 'ledger/acceptance.json');
+  f.command('checkout', '-q', 'main');
+  assert.equal(baseline(f.root, ledgerFile).passed, 3);
+  f.command('checkout', '-q', 'feature');
+  writeFileSync(f.tests, read(f.tests).replace(/^test\('\[' \+ \['LOAN'.*$/m, ''));
+  f.commit('drop the dynamically named test');
+  assert.throws(() => ci(f.root, 'main', false, ledgerFile), /LOAN-AC-002/);
+  const unprotected = ci(f.root, 'main', false, join(f.temp, 'missing.json'));
+  assert.match(String(unprotected.notes), /No acceptance ledger/);
 });

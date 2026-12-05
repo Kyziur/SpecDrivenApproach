@@ -2,6 +2,17 @@
 
 v0.4 changes the model: the business specification and its acceptance tests are the contract; code is not traced. Many earlier findings disappear with the mechanisms they were about. Regression tests in `tests/sdd.test.ts` cover the rows marked with a test.
 
+## Review of v0.4 (a4d0faa)
+
+| Finding | Resolution |
+| --- | --- |
+| P1 non-zero test exit passed CI | Exit code ≠ 0 or a signal fails `check`/`ci`; reports are still evaluated for diagnostics. Test |
+| P1 CI accepted an archive with unchecked tasks | Delivery replays read native status and task progress of the archive as written; only work-in-progress previews tick tasks. Test |
+| P2 coverage proven only by reports could be lost | Base-branch ledger of passing criteria per commit (Actions cache); PRs require it without re-running base tests. Test |
+| P2 empty run under-reported untested criteria | One evaluation path for empty and non-empty runs. Test |
+| P2 invalid anchor disabled conflict checks; rebase moved the anchor early | Delivery requires a valid ancestor anchor; `rebase` keeps the old anchor until `--resolved`. Tests |
+| Changed-criterion rule gave false passes and blocks | Now a review hint in `check` and the PR summary; the changed criterion must still pass |
+
 ## Second review of v0.3 (77de1dd)
 
 | Finding | v0.4 |

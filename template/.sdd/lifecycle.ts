@@ -1,5 +1,5 @@
 import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
   RESULTS, settings, parseSettings, identifier, file, dir, changes, archives, deltas, changeDir,
   projectConfig, copyConfig, metadata, saveMetadata, native, nativeStatus, nativeProgress, validateNative,
@@ -11,6 +11,7 @@ import { check, changedIds, checkContinuity, headingIds, sameRequirements } from
 import type { Catalog, Entry } from './requirements.ts';
 import { knownRetired, touchedByDelta, conflicts } from './history.ts';
 import { AC_TOKEN, runTests, readReports, hasReports, evaluate } from './evidence.ts';
+import type { TestResult } from './evidence.ts';
 import type { Verdict } from './evidence.ts';
 
 const ARCHIVE = 'openspec/changes/archive/';
@@ -50,7 +51,21 @@ function pendingIds(root: string, except?: string): Set<string> {
 
 type Preview = { before: Catalog; after: Catalog; specs: Snapshot; touched: Set<string>; removed: Set<string> };
 
-function preview(configRoot: string, specs: Snapshot, source: string, id: string): Preview {
+/** Native artifact and task completion of a change as written, never a modified copy. */
+function requireComplete(root: string, id: string) {
+  const state = nativeStatus(root, id);
+  check(state.isComplete, 'Change ' + id + ' artifacts incomplete: ' +
+    state.artifacts.filter(a => a.status !== 'done' && a.status !== 'skipped').map(a => a.id).join(', '));
+  const progress = nativeProgress(root, id);
+  check(progress.total > 0 && progress.remaining === 0, 'Change ' + id + ' tasks not complete (' + progress.complete + '/' + progress.total + ')');
+}
+
+/**
+ * Merge a change into a temporary copy of the specs with native OpenSpec.
+ * `delivery` checks the original artifacts and tasks; otherwise (work in progress) unfinished
+ * tasks are ticked in the copy so the merged requirements can be checked early.
+ */
+function preview(configRoot: string, specs: Snapshot, source: string, id: string, delivery = false): Preview {
   return temp('sdd-preview-', root => {
     fromSnapshot(root, specs);
     copyConfig(configRoot, root);
@@ -58,9 +73,9 @@ function preview(configRoot: string, specs: Snapshot, source: string, id: string
     const target = join(root, 'openspec/changes', identifier(id));
     mkdirSync(join(root, 'openspec/changes'), { recursive: true });
     cpSync(source, target, { recursive: true });
-    // Tasks describe work, not the requirement outcome; the preview only needs the merged spec.
     const tasks = join(target, 'tasks.md');
-    if (file(tasks)) writeFileSync(tasks, read(tasks).replace(/^(\s*[-*]\s+)\[ \]/gm, '$1[x]'));
+    if (delivery) requireComplete(root, id);
+    else if (file(tasks)) writeFileSync(tasks, read(tasks).replace(/^(\s*[-*]\s+)\[ \]/gm, '$1[x]'));
     native(root, 'validate', id, '--strict');
     native(root, 'archive', id, '--yes');
     check(!existsSync(target), 'OpenSpec archive did not move change ' + id);
@@ -79,12 +94,18 @@ function integrity(gitRoot: string, revision: string, historyRoot: string, sourc
   } catch (error) {
     errors.push((error as Error).message);
   }
-  const bound = metadata(source)['x-sdd-base'];
-  if (typeof bound === 'string' && tryCommit(gitRoot, bound)) {
+  const id = nameOf(source).replace(/^\d{4}-\d{2}-\d{2}-/, '');
+  const value = metadata(source)['x-sdd-base'];
+  const bound = typeof value === 'string' ? tryCommit(gitRoot, value) : undefined;
+  if (!bound) {
+    errors.push('Change ' + id + ' has no valid base anchor (x-sdd-base); run `sdd rebase ' + id + '`');
+  } else if (git(gitRoot, 'merge-base', bound, revision).trim() !== bound) {
+    errors.push('Change ' + id + ' is anchored to a commit that is not in the base history; run `sdd rebase ' + id + '`');
+  } else {
     const changed = conflicts(snapshotCatalog(commitSpecs(gitRoot, bound)), p.before, p.touched);
     if (changed.length) {
       errors.push('Requirements changed on the base branch after this change was written: ' + changed.join(', ') +
-        '. Run `sdd rebase ' + nameOf(source).replace(/^\d{4}-\d{2}-\d{2}-/, '') + '`, update the delta, then check again.');
+        '. Run `sdd rebase ' + id + '`, merge them into the delta, then `sdd rebase ' + id + ' --resolved`.');
     }
   }
   return errors;
@@ -120,21 +141,22 @@ type EvidenceOptions = { all?: boolean; changed: Set<string>; referenced: Set<st
 function acceptance(root: string, config: Settings, catalog: Catalog, options: EvidenceOptions) {
   const criteria = [...catalog.values()].filter(e => e.kind === 'AC');
   const required = criteria.filter(e => !e.manual && (options.all || options.changed.has(e.id) || options.referenced.has(e.id)));
-  const ran = runTests(root, config);
-  if (!ran && !hasReports(root) && !required.length) {
-    return { ran, errors: [] as string[], failing: [] as Item[], untested: [] as Item[], manual: [] as Item[], passed: 0, required: 0, total: criteria.length, failedTests: [] as string[] };
-  }
-  const evaluation = evaluate(readReports(root), catalog, options.pending);
+  const run = runTests(root, config);
+  const available = hasReports(root);
+  const results: TestResult[] = available ? readReports(root) : [];
+  const evaluation = evaluate(results, catalog, options.pending);
   const failing = required.filter(e => evaluation.verdicts.get(e.id) !== 'passed').map(e => item(e, catalog, evaluation.verdicts.get(e.id)!));
   const untested = criteria.filter(e => !e.manual && !required.includes(e) && evaluation.verdicts.get(e.id) === 'missing').map(e => item(e, catalog, 'missing'));
   const manual = criteria.filter(e => e.manual && options.changed.has(e.id)).map(e => item(e, catalog, 'manual'));
   const errors = [
+    ...(run.problem ? [run.problem] : []),
+    ...(!available && (run.ran || required.length) ? ['No JUnit/TRX reports in ' + RESULTS + '/; configure test_command to write them there'] : []),
     ...(failing.length ? [failing.length + ' required acceptance criteria not passing'] : []),
     ...(evaluation.failedTests.length ? [evaluation.failedTests.length + ' failing tests'] : []),
     ...evaluation.unknown.map(id => 'Test names unknown or retired acceptance criterion ' + id),
   ];
   return {
-    ran, errors, failing, untested, manual, failedTests: evaluation.failedTests,
+    ran: run.ran, errors, failing, untested, manual, failedTests: evaluation.failedTests,
     passed: criteria.filter(e => evaluation.verdicts.get(e.id) === 'passed').length,
     required: required.length, total: criteria.length,
   };
@@ -152,6 +174,7 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
   let changed = new Set<string>();
   let p: Preview | undefined;
   const errors: string[] = [];
+  const hints: string[] = [];
   const base = baseCommit(root);
   if (id) {
     const source = changeDir(root, id);
@@ -159,9 +182,8 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
     catalog = p.after;
     changed = changedIds(p.before, p.after);
     errors.push(...integrity(root, 'HEAD', root, source, p));
-    for (const ac of unchangedTests(root, config, p.before, p.after, workingChanges(root, base))) {
-      errors.push('Acceptance criterion ' + ac + ' changed but no test naming it changed; update the test to the new rule');
-    }
+    hints.push(...unchangedTests(root, config, p.before, p.after, workingChanges(root, base))
+      .map(ac => ac + ' changed but no file naming it changed: make sure its test asserts the new rule'));
   }
   const referenced = new Set([...referencedAcs(root, config), ...referencedAcs(root, config, base)]);
   const evidence = acceptance(root, config, catalog, { all: options.all, changed, referenced, pending: pendingIds(root, id) });
@@ -174,6 +196,7 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
     failedTests: some(evidence.failedTests, 20),
     problems: some(errors.filter(e => !/^\d+ (required|failing)/.test(e)), 20),
     untested: some(evidence.untested, 20),
+    reviewHints: some(hints, 20),
     next: errors.length
       ? 'Make the failing acceptance criteria pass (sdd show ID for the business rule), then run check again'
       : id ? 'sdd finish ' + id : 'Done. Untested criteria are candidates for new acceptance tests.',
@@ -186,13 +209,7 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
 export function finish(root: string, id: string) {
   requireFullHistory(root);
   const source = changeDir(root, id);
-  const state = nativeStatus(root, id);
-  check(state.isComplete, 'Change artifacts incomplete: ' +
-    state.artifacts.filter(a => a.status !== 'done' && a.status !== 'skipped').map(a => a.id).join(', '));
-  const progress = nativeProgress(root, id);
-  check(progress.total > 0 && progress.remaining === 0, 'Tasks not complete (' + progress.complete + '/' + progress.total + ')');
-  const meta = metadata(source);
-  if (typeof meta['x-sdd-base'] !== 'string') saveMetadata(source, { ...meta, 'x-sdd-base': baseCommit(root) });
+  requireComplete(root, id);
   const { result, preview: p } = checkCommand(root, id);
   check(result.result === 'pass', 'Check failed; nothing archived: ' + JSON.stringify({ failing: result.failing, problems: result.problems }));
   native(root, 'archive', id, '--yes');
@@ -217,7 +234,7 @@ export function newChange(root: string, id: string, baseRef?: string) {
 }
 
 /** After `git rebase`: re-anchor the change on the new base, reopening it if it was already archived. */
-export function rebase(root: string, id: string, baseRef?: string) {
+export function rebase(root: string, id: string, baseRef?: string, resolved = false) {
   rootCheck(root);
   requireFullHistory(root);
   const base = baseCommit(root, baseRef);
@@ -238,13 +255,15 @@ export function rebase(root: string, id: string, baseRef?: string) {
   const { touched } = touchedByDelta(path);
   const current = snapshotCatalog(commitSpecs(root, base));
   const review = old ? conflicts(snapshotCatalog(commitSpecs(root, old)), current, touched) : [];
-  saveMetadata(path, { ...meta, 'x-sdd-base': base });
+  // Keep the old anchor until conflicts are resolved, so an interrupted session still sees them.
+  const anchored = !review.length || resolved;
+  if (anchored) saveMetadata(path, { ...meta, 'x-sdd-base': base });
   return {
-    change: id, base, reopened,
+    change: id, base, reopened, anchored,
     review: review.map(rid => ({ id: rid, title: current.get(rid)?.title ?? '(removed on base)' })),
-    next: review.length
-      ? 'These requirements changed on the base branch. Merge their current wording into your delta, then sdd check ' + id
-      : 'sdd check ' + id + ', then sdd finish ' + id,
+    next: anchored
+      ? (old ? '' : 'First anchor: compare your delta with the current requirements. ') + 'sdd check ' + id + ', then sdd finish ' + id
+      : 'These requirements changed on the base branch. Merge their current wording into your delta, then sdd rebase ' + id + ' --resolved',
   };
 }
 
@@ -292,7 +311,35 @@ function archiveNames(paths: string[]): Set<string> {
     .map(p => p.slice(ARCHIVE.length).split('/')[0]));
 }
 
-export function ci(root: string, baseRef: string, reportOnly = false) {
+/** Which criteria pass on this commit; CI stores it per base commit so PRs need not rerun base tests. */
+export function baseline(root: string, out: string) {
+  rootCheck(root);
+  const config = settings(root);
+  const catalog = catalogOf(root);
+  const run = runTests(root, config);
+  const evaluation = evaluate(hasReports(root) ? readReports(root) : [], catalog, pendingIds(root));
+  const passed = [...evaluation.verdicts].filter(([, v]) => v === 'passed').map(([id]) => id).sort();
+  mkdirSync(dirname(out), { recursive: true });
+  writeFileSync(out, JSON.stringify({ version: 1, commit: resolveCommit(root, 'HEAD'), passed }, null, 2) + '\n');
+  return { commit: resolveCommit(root, 'HEAD'), passed: passed.length, total: catalog.size, ...(run.problem ? { problem: run.problem } : {}) };
+}
+
+function ledger(path: string | undefined, base: string, notes: string[]): Set<string> {
+  if (path === undefined) return new Set();
+  if (!file(path)) {
+    notes.push('No acceptance ledger for the base commit; criteria proven only by test reports are not protected in this run.');
+    return new Set();
+  }
+  const data = JSON.parse(read(path));
+  check(data?.version === 1 && Array.isArray(data.passed) && typeof data.commit === 'string', 'Invalid acceptance ledger: ' + path);
+  if (data.commit !== base) {
+    notes.push('Acceptance ledger is for ' + data.commit.slice(0, 12) + ', not the fork point; rebase to apply it.');
+    return new Set();
+  }
+  return new Set(data.passed);
+}
+
+export function ci(root: string, baseRef: string, reportOnly = false, ledgerPath?: string) {
   rootCheck(root);
   requireFullHistory(root);
   const target = resolveCommit(root, baseRef);
@@ -304,6 +351,8 @@ export function ci(root: string, baseRef: string, reportOnly = false) {
   const config = parseSettings(git(root, 'show', target + ':.sdd/settings.json'));
   const base = git(root, 'merge-base', target, head).trim();
   const notes = base === target ? [] : ['Branch is behind the base branch; checked against the fork point. Rebase to check the merged result.'];
+  const hints: string[] = [];
+  const previouslyPassed = ledger(ledgerPath, base, notes);
   const diff = diffPaths(root, base, head);
   const outcome = temp('sdd-base-', baseRoot => temp('sdd-head-', headRoot => {
     const openspec = (p: string) => p.startsWith('openspec/');
@@ -324,14 +373,17 @@ export function ci(root: string, baseRef: string, reportOnly = false) {
       const id = name.replace(/^\d{4}-\d{2}-\d{2}-/, '');
       classification = 'business change ' + id;
       const source = join(headRoot, ARCHIVE, name);
-      const p = preview(baseRoot, snapshot(baseRoot), source, id);
-      const drift = sameRequirements(p.after, headCatalog);
-      if (drift.length) errors.push('Living specs do not match base + archived change for ' + drift.slice(0, 10).join(', ') + '; run sdd rebase ' + id);
-      errors.push(...integrity(root, base, baseRoot, source, p));
-      changed = changedIds(baseCatalog, headCatalog);
-      for (const ac of unchangedTests(root, config, baseCatalog, headCatalog, new Set(diff), head)) {
-        errors.push('Acceptance criterion ' + ac + ' changed but no test naming it changed');
+      let p: Preview | undefined;
+      try { p = preview(baseRoot, snapshot(baseRoot), source, id, true); }
+      catch (error) { errors.push('Archived change ' + id + ': ' + (error as Error).message.slice(0, 1000)); }
+      if (p) {
+        const drift = sameRequirements(p.after, headCatalog);
+        if (drift.length) errors.push('Living specs do not match base + archived change for ' + drift.slice(0, 10).join(', ') + '; run sdd rebase ' + id);
+        errors.push(...integrity(root, base, baseRoot, source, p));
       }
+      changed = changedIds(baseCatalog, headCatalog);
+      hints.push(...unchangedTests(root, config, baseCatalog, headCatalog, new Set(diff), head)
+        .map(ac => ac + ' wording changed but no file naming it changed: confirm its test asserts the new rule'));
     } else {
       const drift = sameRequirements(baseCatalog, headCatalog);
       if (drift.length) errors.push('Business requirements changed without an OpenSpec change (' + drift.slice(0, 10).join(', ') + '); use sdd new');
@@ -345,24 +397,24 @@ export function ci(root: string, baseRef: string, reportOnly = false) {
       catch (error) { errors.push('Proposal ' + proposal + ' is invalid: ' + (error as Error).message.slice(0, 500)); }
     }
     if (proposals.length) classification += ' + proposal ' + proposals.join(', ');
-    const referenced = new Set([...referencedAcs(root, config, base), ...referencedAcs(root, config, head)]);
+    const referenced = new Set([...referencedAcs(root, config, base), ...referencedAcs(root, config, head), ...previouslyPassed]);
     const evidence = acceptance(root, config, headCatalog, { changed, referenced, pending: pendingIds(headRoot) });
     errors.push(...evidence.errors);
     return { classification, changed, evidence, headCatalog };
   }));
   const { classification, evidence, changed, headCatalog } = outcome;
-  const summary = renderSummary(errors, classification, evidence, [...changed].map(id => headCatalog.get(id)!).filter(Boolean), notes);
+  const summary = renderSummary(errors, classification, evidence, [...changed].map(id => headCatalog.get(id)!).filter(Boolean), notes, hints);
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
   const result = {
     result: errors.length ? 'fail' : 'pass', classification, ...(notes.length ? { notes } : {}),
     acceptance: { total: evidence.total, passed: evidence.passed, required: evidence.required, untested: evidence.untested.length },
-    failing: some(evidence.failing), manualToReview: some(evidence.manual), problems: some(errors, 20),
+    failing: some(evidence.failing), manualToReview: some(evidence.manual), reviewHints: some(hints, 20), problems: some(errors, 20),
   };
   if (errors.length && !reportOnly) throw Object.assign(new Error(summary), { result });
   return result;
 }
 
-function renderSummary(errors: string[], classification: string, evidence: ReturnType<typeof acceptance>, changed: Entry[], notes: string[]) {
+function renderSummary(errors: string[], classification: string, evidence: ReturnType<typeof acceptance>, changed: Entry[], notes: string[], hints: string[]) {
   const lines = [
     '## SDD ' + (errors.length ? '❌' : '✅') + ' ' + classification, '',
     ...notes.map(n => '> ' + n), ...(notes.length ? [''] : []),
@@ -379,6 +431,11 @@ function renderSummary(errors: string[], classification: string, evidence: Retur
   if (evidence.manual.length) {
     lines.push('### Confirm manually before approving', '');
     for (const m of evidence.manual) lines.push('- `' + m.id + '` ' + m.title);
+    lines.push('');
+  }
+  if (hints.length) {
+    lines.push('### Review hints', '');
+    for (const h of hints.slice(0, 20)) lines.push('- ' + h);
     lines.push('');
   }
   if (evidence.failing.length) {

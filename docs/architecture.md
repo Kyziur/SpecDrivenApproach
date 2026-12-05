@@ -25,9 +25,11 @@ Earlier versions mapped requirements to source files (`sdd:implements` markers, 
 
 ## Decisions
 
-**Tests name criteria, reports prove them.** Static scanning only decides which criteria are *required* (any criterion named in base or head test files); only a passing result in a fresh report proves it. Required criteria that are missing, skipped or failing fail the check. Criteria nobody tested are reported, not failed, so legacy products can adopt incrementally; `check --all` gives the strict view used for rewrites.
+**Tests name criteria, reports prove them.** A criterion is *required* when the delivered change touches it, when a base or head test file names it, or when it passed on the base commit. Only a passing result in a fresh report proves it; a non-zero exit or a killed test command fails regardless of the reports. Criteria nobody tested are reported, not failed, so legacy products can adopt incrementally; `check --all` gives the strict view used for rewrites.
 
-**A changed criterion needs a changed test.** When a delta changes a scenario's wording, an old test with the same ID would still pass while proving the old rule. At least one file naming that criterion must change in the same change. This is a cheap, deterministic signal, not proof of assertion quality.
+**Base coverage without re-running base tests.** On every push to the base branch CI runs `baseline`, which records the passing criteria for that exact commit in the Actions cache. A pull request restores the ledger for its base SHA and requires those criteria too, so a dynamically named test cannot disappear silently. If the ledger is missing (cache miss) or belongs to another commit, the summary says so; static references still apply.
+
+**Changed criterion, unchanged test: a hint.** When a delta changes a scenario's wording and no file naming it changed, the old test may still prove the old rule. `check` and the PR summary show this to the reviewer. It is not a gate: editing another test in the same file would pass it, and a correct change in a shared helper would be blocked.
 
 **Manual verification belongs to the business text.** `- **MANUAL**: procedure` inside the scenario. It cannot be added by tooling metadata that bypasses spec review.
 
@@ -37,7 +39,9 @@ Earlier versions mapped requirements to source files (`sdd:implements` markers, 
 
 **Proposals can be merged.** A pull request that only adds or edits a change folder is a proposal and passes after strict native validation. Several active changes may exist; `check CHANGE` and `finish CHANGE` name the one being delivered. One archived change per pull request keeps replay order unambiguous.
 
-**Concurrent changes.** `new` records the base commit (`x-sdd-base`, a native metadata extension). If a requirement the change rewrites was changed on the base branch since, `check`, `finish` and `ci` fail and `rebase CHANGE` lists those requirements and re-anchors the change, reopening it if it was already archived on the branch. Native OpenSpec additionally refuses a MODIFIED requirement that drops scenarios.
+**Concurrent changes.** `new` records the base commit (`x-sdd-base`, a native metadata extension). Delivery requires a valid anchor that is an ancestor of the base. If a requirement the change rewrites was changed on the base branch since, `check`, `finish` and `ci` fail; `rebase CHANGE` lists those requirements (reopening an already archived change) but keeps the old anchor, so an interrupted session still sees the conflict. After merging them into the delta, `rebase CHANGE --resolved` re-anchors. Native OpenSpec additionally refuses a MODIFIED requirement that drops scenarios.
+
+**Delivery checks the change as written.** `finish` and `ci` read native artifact status and task progress of the original change or archive before replaying it. Only `check CHANGE` on work in progress ticks tasks in a temporary copy, to give early feedback.
 
 **One CI job, base-owned.** The job checks out the base branch's `.sdd` tool and settings next to the pull request and runs `ci`. It needs no write token, no `pull_request_target`, and runs tests once. A pull request can still edit workflow files, so protect `.github/workflows/` with CODEOWNERS or an organization ruleset; this is stated rather than hidden.
 

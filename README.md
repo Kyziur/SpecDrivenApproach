@@ -43,25 +43,27 @@ Run as `node .sdd/sdd.ts <command>` from the product root. Output is compact JSO
 | `new CHANGE` | Start an OpenSpec change anchored to the base branch |
 | `check CHANGE` | Check code against the specs as they will be after the change |
 | `finish CHANGE` | Check, then archive the change into the living specs |
-| `rebase CHANGE` | After `git rebase`: re-anchor (or reopen) a change, list requirements changed meanwhile |
+| `rebase CHANGE [--resolved]` | After `git rebase`: reopen an archived change, list requirements changed meanwhile; re-anchor once merged |
 | `next-id DOMAIN KIND` | Next unused ID, e.g. `next-id LOAN AC` |
 | `validate` | Validate all living specs |
-| `ci --base SHA` | The pull-request check (see below) |
+| `ci --base SHA [--baseline FILE]` | The pull-request check (see below) |
+| `baseline --out FILE` | Record which criteria pass on this commit (CI on the base branch) |
 | `openspec ...` | The pinned OpenSpec CLI, e.g. `openspec instructions proposal --change X` |
 
 ## What is enforced
 
 `check`, `finish` and `ci` fail when:
 
-- a required acceptance criterion does not pass. Required = criteria changed by the delivered change, plus every criterion any test names in the base branch or in the pull request. Deleting or skipping a test therefore fails; criteria nobody has tested yet are listed as `untested`, not failed (`check --all` requires every criterion);
-- any test fails, or a test names an unknown or retired criterion;
-- a criterion's wording changed but no test naming it changed (the old test proves the old rule);
-- living requirements changed without an archived OpenSpec change, or differ from base + archived change;
-- an ID was removed without `REMOVED`, reused after retirement, or a requirement the change rewrites was changed on the base branch meanwhile.
+- a required acceptance criterion does not pass. Required = criteria changed by the delivered change, every criterion any test names in the base branch or in the pull request, and (in CI) every criterion that passed on the base commit according to its recorded ledger. Deleting or skipping a test therefore fails, even when the test name is built dynamically; criteria nobody has tested yet are listed as `untested`, not failed (`check --all` requires every criterion);
+- any test fails, the test command exits non-zero or is killed, or a test names an unknown or retired criterion;
+- living requirements changed without an archived OpenSpec change, or differ from base + archived change; the archived change's artifacts or tasks are incomplete;
+- an ID was removed without `REMOVED` or reused after retirement; the change has no valid base anchor, or a requirement it rewrites was changed on the base branch since.
+
+When a criterion's wording changed but no file naming it changed, `check` and the PR summary show a review hint: the old test may prove the old rule. It is a hint, not a gate, because a file-level signal gives both false passes and false blocks.
 
 Scenarios that only a person can verify carry `- **MANUAL**: procedure`; they are not test-required and are listed in the pull-request summary for reviewers. Because the marker lives in the specification, adding it is itself a reviewed business change.
 
-The `ci` command runs in one `pull_request` job using the SDD tool and settings from the **base** branch, so a pull request cannot weaken its own check. It runs the acceptance tests once and writes a summary (changed business rules, failing criteria, manual checks) to the job summary. Workflow files must be protected by CODEOWNERS.
+The `ci` command runs in one `pull_request` job using the SDD tool and settings from the **base** branch, so a pull request cannot weaken its own check. It runs the acceptance tests once and writes a summary (changed business rules, failing criteria, manual checks, review hints) to the job summary. On pushes to the base branch the same workflow records which criteria pass (`baseline`) in the Actions cache under the commit SHA; pull requests restore that ledger instead of re-running base tests. Workflow files must be protected by CODEOWNERS.
 
 Not proven by any tool: that a test's assertions really express its criterion, that unspecified behavior did not change, or how agents behave. Review and the [evaluation protocol](docs/evaluation.md) cover those.
 

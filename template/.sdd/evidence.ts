@@ -99,9 +99,15 @@ function reportFiles(dir: string): string[] {
   });
 }
 
-/** Run the configured acceptance test command (argv, no shell) into a clean results directory. */
-export function runTests(root: string, config: Settings): boolean {
-  if (!config.test_command.length) return false;
+export type TestRun = { ran: boolean; problem?: string };
+
+/**
+ * Run the configured acceptance test command (argv, no shell) into a clean results directory.
+ * A non-zero exit or a signal is a failure even when reports were written: a later suite may have
+ * aborted before producing its report. Available reports are still evaluated for diagnostics.
+ */
+export function runTests(root: string, config: Settings): TestRun {
+  if (!config.test_command.length) return { ran: false };
   const results = join(root, RESULTS);
   if (existsSync(results)) {
     check(lstatSync(results).isDirectory(), RESULTS + ' must be a directory');
@@ -116,9 +122,10 @@ export function runTests(root: string, config: Settings): boolean {
     cwd: root, env, stdio: ['ignore', 2, 2], timeout: config.test_timeout_minutes * 60_000,
     windowsHide: true, shell: process.platform === 'win32' && command !== 'node',
   });
-  if (run.error) throw run.error;
-  check(run.signal !== 'SIGTERM', 'Acceptance tests exceeded test_timeout_minutes');
-  return true;
+  if (run.error && !run.signal) throw run.error;
+  if (run.signal) return { ran: true, problem: 'Acceptance test command was terminated (' + run.signal + '); limit is test_timeout_minutes = ' + config.test_timeout_minutes };
+  if (run.status !== 0) return { ran: true, problem: 'Acceptance test command exited with code ' + run.status };
+  return { ran: true };
 }
 
 export function hasReports(root: string): boolean {
