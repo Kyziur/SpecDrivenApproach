@@ -13,6 +13,8 @@ export type Entry = {
   parent?: string;
   /** Business-approved manual verification procedure (scenario line `- **MANUAL**: ...`). */
   manual?: string;
+  /** Rows of the scenario's examples table, keyed by column header. Tests read them from .sdd/examples.json. */
+  examples?: Record<string, string>[];
 };
 export type Catalog = Map<string, Entry>;
 
@@ -132,6 +134,8 @@ export function parseSpec(path: string, capability: string, source = readFileSyn
       check(entry.body.split('\n').slice(1).join('\n').trim(), entry.id + ': empty scenario');
       const manual = entry.body.match(MANUAL);
       if (manual) entry.manual = manual[1].trim();
+      const examples = examplesTable(entry.id, entry.body);
+      if (examples) entry.examples = examples;
     } else {
       check(entries.some(e => e.parent === entry.id), entry.id + ': no acceptance criteria');
     }
@@ -167,6 +171,33 @@ export function checkContinuity(
       'Unacknowledged removal of stable ID: ' + entry.id);
   }
 }
+
+const cells = (line: string) => line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => cell.trim());
+const isRow = (line: string) => line.trim().startsWith('|');
+
+/** One Markdown table per scenario: header, separator, rows. Values stay strings; tests convert them. */
+export function examplesTable(id: string, body: string): Record<string, string>[] | undefined {
+  const lines = body.split('\n');
+  const starts = lines.flatMap((line, index) => isRow(line) && !isRow(lines[index - 1] ?? '') ? [index] : []);
+  if (!starts.length) return undefined;
+  check(starts.length === 1, id + ': use one examples table per scenario');
+  const rows: string[] = [];
+  for (let n = starts[0]; n < lines.length && isRow(lines[n]); n++) rows.push(lines[n]);
+  const [header, separator, ...data] = rows;
+  const names = cells(header);
+  check(names.every(Boolean) && new Set(names).size === names.length, id + ': examples need unique, non-empty column names');
+  check(separator && cells(separator).length === names.length && cells(separator).every(c => /^:?-{3,}:?$/.test(c)),
+    id + ': examples table needs a separator row like | --- | --- |');
+  check(data.length > 0, id + ': examples table has no rows');
+  return data.map((row, index) => {
+    const values = cells(row);
+    check(values.length === names.length, id + ': examples row ' + (index + 1) + ' has ' + values.length + ' cells, expected ' + names.length);
+    return Object.fromEntries(names.map((name, i) => [name, values[i]]));
+  });
+}
+
+/** Scenario text without its examples table: a change only in the table changes data, not the rule's wording. */
+export const withoutExamples = (body: string) => body.split('\n').filter(line => !isRow(line)).join('\n').trim();
 
 /** Normative equality: the same requirements and scenarios, ignoring Purpose and other prose. */
 export function sameRequirements(a: Catalog, b: Catalog): string[] {

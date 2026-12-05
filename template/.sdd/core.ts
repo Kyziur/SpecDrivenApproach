@@ -28,6 +28,7 @@ export type Settings = {
   test_timeout_minutes: number;
   acceptance_paths: string[];
   require_all_criteria: boolean;
+  frozen_acceptance: boolean;
 };
 
 export function identifier(value: unknown): string {
@@ -58,12 +59,15 @@ export function parseSettings(text: string): Settings {
   check(Array.isArray(paths), 'acceptance_paths must be an array');
   const all = data.require_all_criteria ?? false;
   check(typeof all === 'boolean', 'require_all_criteria must be true or false');
+  const frozen = data.frozen_acceptance ?? false;
+  check(typeof frozen === 'boolean', 'frozen_acceptance must be true or false');
   const base = data.base_branch ?? 'main';
   check(typeof base === 'string' && base && !base.startsWith('-'), 'Invalid base_branch');
   return {
     version: 4, base_branch: base, test_command: command, test_timeout_minutes: timeout,
     acceptance_paths: paths.map((p: unknown) => safePath(p, 'acceptance_paths')),
     require_all_criteria: all,
+    frozen_acceptance: frozen,
   };
 }
 

@@ -9,7 +9,7 @@ import {
 } from './core.ts';
 import { check, headingIds, lookup, references, requirementId, search, visibleLines } from './requirements.ts';
 import { nextId, touchedByDelta } from './history.ts';
-import { baseline, bounded, checkCommand, ci, finish, newChange, rebase, status } from './lifecycle.ts';
+import { bounded, checkCommand, ci, examplesCommand, finish, newChange, rebase, status } from './lifecycle.ts';
 
 function purposeOf(path: string): string {
   const lines = visibleLines(read(path));
@@ -105,9 +105,9 @@ Change the business
 
 Other
   next-id DOMAIN KIND        next free ID, e.g. next-id LOAN AC
+  examples [CHANGE]          write scenario example tables to .sdd/examples.json (check does this too)
   validate                   validate all living specs
-  ci --base SHA [--baseline FILE] [--report-only]   pull-request check (base-owned)
-  baseline --out FILE        record which criteria pass on this commit (CI, base branch)
+  ci --base SHA [--report-only]   pull-request check (base-owned)
   openspec ARGS...           run the pinned OpenSpec CLI`;
 
 export function main(argv = process.argv.slice(2)) {
@@ -133,7 +133,7 @@ export function main(argv = process.argv.slice(2)) {
       args, allowPositionals: true,
       options: {
         base: { type: 'string' }, all: { type: 'boolean' }, 'report-only': { type: 'boolean' }, limit: { type: 'string' },
-        resolved: { type: 'boolean' }, baseline: { type: 'string' }, out: { type: 'string' }, 'confirm-tests': { type: 'boolean' },
+        resolved: { type: 'boolean' }, 'confirm-tests': { type: 'boolean' },
       },
     });
     const [command, ...rest] = positionals;
@@ -159,18 +159,18 @@ export function main(argv = process.argv.slice(2)) {
       }
       case 'finish': out = finish(root, one(), values['confirm-tests']); break;
       case 'rebase': out = rebase(root, one(), values.base, values.resolved); break;
-      case 'baseline':
-        check(values.out, 'Usage: sdd baseline --out FILE');
-        out = baseline(root, resolve(values.out));
-        break;
       case 'next-id':
         check(rest.length === 2, 'Usage: sdd next-id DOMAIN KIND');
         out = nextId(root, rest[0], rest[1]);
         break;
       case 'validate': out = validate(root); break;
+      case 'examples':
+        check(rest.length <= 1, 'Usage: sdd examples [CHANGE]');
+        out = examplesCommand(root, rest[0]);
+        break;
       case 'ci': {
         check(values.base, 'Usage: sdd ci --base SHA');
-        const result = ci(root, values.base, values['report-only'], values.baseline === undefined ? undefined : resolve(values.baseline));
+        const result = ci(root, values.base, values['report-only']);
         out = result;
         break;
       }

@@ -5,15 +5,13 @@ name: SDD
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
-  push:
-    branches: [main] # your base branch: records which acceptance criteria pass on each commit
 permissions:
   contents: read
 jobs:
   sdd:
     runs-on: ubuntu-latest
     env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha || github.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - name: SDD tool and settings from the base branch
         uses: actions/checkout@v4
@@ -23,7 +21,7 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           path: product
           fetch-depth: 0
           persist-credentials: false
@@ -32,28 +30,10 @@ jobs:
           node-version: '22.20.0'
       - run: npm ci --ignore-scripts --prefix policy/.sdd
       # Add whatever your acceptance tests need here: SDKs, dependency restore, services, starting the app.
-
-      # Base branch: remember which criteria pass, so pull requests cannot silently lose them.
-      - name: Record passing acceptance criteria
-        if: github.event_name == 'push'
-        run: node policy/.sdd/sdd.ts baseline --root product --out ledger/acceptance.json
-      - if: github.event_name == 'push'
-        uses: actions/cache/save@v4
-        with:
-          path: ledger/acceptance.json
-          key: sdd-acceptance-${{ github.sha }}
-
-      # Pull request: business acceptance criteria and spec integrity, tests run once.
-      - if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v4
-        with:
-          path: ledger/acceptance.json
-          key: sdd-acceptance-${{ env.BASE_SHA }}
       - name: Business acceptance criteria and spec integrity
-        if: github.event_name == 'pull_request'
         env:
           DRAFT: ${{ github.event.pull_request.draft }}
         run: |
-          args=(--root product --base "$BASE_SHA" --baseline ledger/acceptance.json)
+          args=(--root product --base "$BASE_SHA")
           if [ "$DRAFT" = true ]; then args+=(--report-only); fi
           node policy/.sdd/sdd.ts ci "${args[@]}"

@@ -27,8 +27,28 @@ The installer adds `.sdd/` (CLI, pinned OpenSpec, settings), the skill in `.agen
 - `test_command` is an argument array (no shell). It must leave JUnit XML or TRX files under `.sdd/results/`. Examples: Node `node --test --test-reporter=junit --test-reporter-destination=.sdd/results/junit.xml tests/`; Playwright `npx playwright test --reporter=junit` with `PLAYWRIGHT_JUNIT_OUTPUT_NAME=.sdd/results/e2e.xml` set in a script; .NET `dotnet test --logger trx --results-directory .sdd/results`; pytest `pytest --junitxml=.sdd/results/junit.xml`. Wrap setup (dependencies, starting the app for e2e) in a script and call the script.
 - Leave `test_command` empty if another CI step produces the reports; `check` then reads whatever is in `.sdd/results/`.
 - `acceptance_paths` limits where test names are searched for AC IDs. Empty means the whole repository except `openspec/`, `.sdd/` and Markdown.
+- `frozen_acceptance: true` fails a check when the test of a rule that did not change is edited or removed (default: shown to the reviewer).
 - `require_all_criteria: true` makes every non-manual criterion required in `check` and CI. Use it once the specification is fully covered: then the code can be deleted and rebuilt from the specification and its acceptance tests alone.
-- Put AC IDs in test names (or JUnit property / TRX category or trait `AcceptanceCriteria`). Check one report once to see the ID survives.
+- Put AC IDs in test names (or JUnit property / TRX category or trait `AcceptanceCriteria`), written literally in the test file or its data file, never assembled at runtime. Check one report once to see the ID survives.
+- Keep assertions in the acceptance tests and the way they reach the system (HTTP calls, CLI, UI steps) in a small driver module. A rewrite with a new interface then changes the driver, not the tests of the business rules.
+- For rules with numbers or tables, put the examples in the scenario and let the test read `.sdd/examples.json`:
+
+```markdown
+#### Scenario: [PRICE-AC-005] Member discount examples
+- **WHEN** a member orders books
+- **THEN** the total matches the examples
+
+| copies | unit price | member | total |
+| --- | --- | --- | --- |
+| 1 | 20.00 | yes | 18.60 |
+```
+
+```js
+const rows = JSON.parse(readFileSync('.sdd/examples.json', 'utf8'))['PRICE-AC-005'];
+for (const row of rows) test('[PRICE-AC-005] ' + row.copies + ' copies', async () => { /* call the system, compare row.total */ });
+```
+
+  Run `node .sdd/sdd.ts examples` once before running tests from an IDE.
 
 ## 3. Write or migrate the specification
 
@@ -47,13 +67,13 @@ For an existing product: describe current behavior, give every requirement and s
 
 ## 4. Enable the pull-request check
 
-Copy `.sdd/ci/github-sdd.yml` to `.github/workflows/sdd.yml` in a pull request after the baseline is on the main branch. Set the `push` branch to your base branch and add whatever your acceptance tests need (SDKs, services, app start) at the marked step. The workflow runs on pull requests (the check) and on pushes to the base branch (it records which criteria pass, in the Actions cache keyed by commit). Then:
+Copy `.sdd/ci/github-sdd.yml` to `.github/workflows/sdd.yml` in a pull request after the baseline is on the main branch. Add whatever your acceptance tests need (SDKs, services, app start) at the marked step. Then:
 
 - require the `sdd` check and up-to-date branches;
 - protect `.github/workflows/`, `.sdd/` and `openspec/config.yaml` with CODEOWNERS (a pull request can edit workflow files; settings and the tool are always taken from the base branch);
 - draft pull requests run in report-only mode.
 
-Other CI systems: check out the base commit's `.sdd/` separately, `npm ci --prefix` it, and run `node <base>/.sdd/sdd.ts ci --root <checkout> --base <base-sha> --baseline <ledger>` with full Git history. Produce the ledger on the base branch with `sdd baseline --out <ledger>` and store it by commit SHA in any cache or artifact store.
+Other CI systems: check out the base commit's `.sdd/` separately, `npm ci --prefix` it, and run `node <base>/.sdd/sdd.ts ci --root <checkout> --base <base-sha>` with full Git history.
 
 ## 5. Update
 

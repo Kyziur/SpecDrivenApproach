@@ -46,24 +46,29 @@ Run as `node .sdd/sdd.ts <command>` from the product root. Output is compact JSO
 | `rebase CHANGE [--resolved]` | After `git rebase`: reopen an archived change, list requirements changed meanwhile; re-anchor once merged |
 | `next-id DOMAIN KIND` | Next unused ID, e.g. `next-id LOAN AC` |
 | `validate` | Validate all living specs |
-| `ci --base SHA [--baseline FILE]` | The pull-request check (see below) |
-| `baseline --out FILE` | Record which criteria pass on this commit (CI on the base branch) |
+| `examples [CHANGE]` | Write scenario example tables to `.sdd/examples.json` for tests (`check` does this too) |
+| `ci --base SHA` | The pull-request check (see below) |
 | `openspec ...` | The pinned OpenSpec CLI, e.g. `openspec instructions proposal --change X` |
 
 ## What is enforced
 
 `check`, `finish` and `ci` fail when:
 
-- a required acceptance criterion does not pass. Required = criteria changed by the delivered change, every criterion any test names in the base branch or in the pull request, and (in CI) every criterion that passed on the base commit according to its recorded ledger. Deleting or skipping a test therefore fails, even when the test name is built dynamically; criteria nobody has tested yet are listed as `untested`, not failed (`check --all` requires every criterion);
+- a required acceptance criterion does not pass. Required = criteria changed on the branch, plus every criterion any test names in the base branch or in the pull request. Deleting or skipping such a test therefore fails; criteria nobody has tested yet are listed as `untested`, not failed (`check --all` or `require_all_criteria` requires every criterion);
+- a criterion is proven only by a test whose name is built at runtime: write the ID literally in the test or its data file, so that dropping the test is visible;
 - any test fails, the test command exits non-zero or is killed, or a test names an unknown or retired criterion;
 - living requirements changed without an archived OpenSpec change, or differ from base + archived change; the archived change's artifacts or tasks are incomplete;
 - an ID was removed without `REMOVED` or reused after retirement; the change has no valid base anchor, or a requirement it rewrites was changed on the base branch since.
+
+**Tests of unchanged rules are protected.** When a test block of a criterion whose rule did not change is edited or removed (from the line naming the criterion to the next criterion), `check` and the PR summary show it; with `frozen_acceptance: true` it fails. New tests are always welcome. This stops a green result bought by loosening assertions during refactors and rewrites.
+
+**Expected values can come from the specification.** A scenario may contain one Markdown examples table; `check` writes all tables to `.sdd/examples.json` (for a change: as they will be after it), and a test in any language reads the rows instead of repeating the numbers. When the business changes a value in the table, the test expects the new value immediately, and no test edit is needed.
 
 When a criterion's wording changed but no test block naming it changed (from the line naming the criterion to the next criterion), the old test may still prove the old rule. `finish` stops until the test is updated or the agent confirms with `--confirm-tests`; CI shows it to the reviewer as a hint, because shared helpers or data files can legitimately carry the change.
 
 Scenarios that only a person can verify carry `- **MANUAL**: procedure`; they are not test-required and are listed in the pull-request summary for reviewers. Because the marker lives in the specification, adding it is itself a reviewed business change.
 
-The `ci` command runs in one `pull_request` job using the SDD tool and settings from the **base** branch, so a pull request cannot weaken its own check. It runs the acceptance tests once and writes a summary (changed business rules, failing criteria, manual checks, review hints) to the job summary. On pushes to the base branch the same workflow records which criteria pass (`baseline`) in the Actions cache under the commit SHA; pull requests restore that ledger instead of re-running base tests. Workflow files must be protected by CODEOWNERS.
+The `ci` command runs in one `pull_request` job using the SDD tool and settings from the **base** branch, so a pull request cannot weaken its own check. It runs the acceptance tests once and writes a summary (changed business rules, failing criteria, manual checks, review hints) to the job summary. Workflow files must be protected by CODEOWNERS.
 
 Not proven by any tool: that a test's assertions really express its criterion, that unspecified behavior did not change, or how agents behave. Review and the [evaluation protocol](docs/evaluation.md) cover those.
 

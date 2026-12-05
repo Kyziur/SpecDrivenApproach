@@ -142,7 +142,7 @@ export function install(target, upgrade = false) {
   const ignore = join(target, '.gitignore');
   ensureSafe(target, ignore);
   const previous = existsSync(ignore) ? normalize(readFileSync(ignore, 'utf8')) : '';
-  const additions = ['/.sdd/node_modules/', '/.sdd/results/'].filter(line => !previous.split('\n').includes(line));
+  const additions = ['/.sdd/node_modules/', '/.sdd/results/', '/.sdd/examples.json'].filter(line => !previous.split('\n').includes(line));
   if (additions.length) pending.set(ignore, Buffer.from(previous.trimEnd() + '\n\n' + additions.join('\n') + '\n'));
 
   const manifest = Buffer.from(JSON.stringify(nextManifest, null, 2) + '\n');

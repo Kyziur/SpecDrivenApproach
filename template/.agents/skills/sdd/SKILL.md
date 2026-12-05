@@ -29,7 +29,7 @@ A rewrite works the same way: delete what you replace, keep the acceptance tests
 1. `new CHANGE` (kebab-case, e.g. `raise-loan-limit`). Write `proposal.md` (business why), the requirement delta under `specs/<capability>/spec.md` (`## ADDED|MODIFIED|REMOVED Requirements`) and `tasks.md`. Templates: `openspec instructions <artifact> --change CHANGE`.
 2. Write rules in business language. New IDs: `next-id LOAN BR` / `next-id LOAN AC`. Never reuse or renumber IDs. For MODIFIED copy the whole current requirement with all scenarios, then edit.
 3. Ask the user to confirm the proposal when the rule is ambiguous, significant or breaking. For planning only, stop here; a pull request with just the change folder is a valid proposal.
-4. Write or update acceptance tests named with the AC IDs (prefer end-to-end, black-box tests through public interfaces). Implement. Tick tasks as you complete them.
+4. Write or update acceptance tests named with the AC IDs (prefer end-to-end, black-box tests through public interfaces). Write each ID literally in the test or its data file, never assembled at runtime. For rules with numbers, put an examples table in the scenario and let the test read its rows from `.sdd/examples.json` (`check` writes it; `examples CHANGE` for running tests by hand). Implement. Tick tasks as you complete them.
 5. `check CHANGE` evaluates the code against the specs as they will be after the change. Repeat until it passes. Treat `reviewHints` seriously: a criterion whose wording changed needs a test that asserts the new rule.
 6. `finish CHANGE` checks again and archives the change into the living specs. Commit code, tests, `openspec/specs` and the archive together.
 
@@ -38,7 +38,8 @@ A criterion that only a person can verify gets `- **MANUAL**: how to verify` in 
 ## Rules
 
 - Never edit `openspec/specs` directly for rule changes; use a change. Typos and Purpose text may be edited directly.
-- Do not weaken, skip or delete an acceptance test to make `check` pass. If a criterion is wrong, change the business rule through a change and say so.
+- Do not weaken, skip or delete an acceptance test to make `check` pass. Editing the test of a rule that did not change is reported to reviewers (and may fail the check). If a criterion is wrong, change the business rule through a change and say so. Adding tests is always fine.
+- Keep how tests reach the system (HTTP calls, commands, UI steps) in a small driver; when the interface changes, change the driver, not the assertions.
 - After `git rebase` of a branch with a change: `rebase CHANGE`. If it lists requirements, someone else changed the same business rule: ask the user how the two changes combine, write that into your delta, then `rebase CHANGE --resolved` and `check CHANGE`.
 - `finish` stops when a criterion's wording changed but its test did not. Update the test to assert the new rule; use `--confirm-tests` only when the test already does (e.g. through shared test data).
 - Report the `check` result; never claim completion when it fails.

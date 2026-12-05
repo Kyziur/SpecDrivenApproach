@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { git, metadata, saveMetadata, catalogOf } from '../template/.sdd/core.ts';
-import { baseline, checkCommand, finish, newChange, rebase, status, ci } from '../template/.sdd/lifecycle.ts';
+import { checkCommand, finish, newChange, rebase, status, ci, examplesCommand } from '../template/.sdd/lifecycle.ts';
 import { find, show, validate } from '../template/.sdd/sdd.ts';
 import { parseSpec, buildCatalog, checkContinuity, sameRequirements } from '../template/.sdd/requirements.ts';
 import { nextId } from '../template/.sdd/history.ts';
@@ -31,7 +31,7 @@ function install(target: string, command = 'init', bin = join(ROOT, 'bin/sdd.mjs
 
 const TEST_COMMAND = ['node', '--test', '--test-reporter=junit', '--test-reporter-destination=.sdd/results/junit.xml', 'tests/library.test.mjs'];
 
-type Options = { testCommand?: string[]; prepare?: (root: string) => void };
+type Options = { testCommand?: string[]; settings?: Record<string, unknown>; prepare?: (root: string) => void };
 
 /** The library example on `main`, with its prepared change waiting on a `feature` branch. */
 function fixture(options: Options = {}) {
@@ -41,6 +41,7 @@ function fixture(options: Options = {}) {
   install(root);
   writeFileSync(join(root, '.sdd/settings.json'), JSON.stringify({
     version: 4, base_branch: 'main', test_command: options.testCommand ?? TEST_COMMAND, test_timeout_minutes: 5, acceptance_paths: [],
+    ...options.settings,
   }));
   options.prepare?.(root);
   const change = join(root, 'openspec/changes/raise-loan-limit');
@@ -70,6 +71,12 @@ function fixture(options: Options = {}) {
 }
 
 const ids = (list?: { items: { id: string }[] }) => (list?.items ?? []).map(x => x.id);
+
+/** A rule that existed before SDD tests were written: legacy, untested. */
+function legacyRule(root: string, extra = '') {
+  const spec = join(root, 'openspec/specs/loan-policy/spec.md');
+  writeFileSync(spec, read(spec).replace('## Requirements\n', '## Requirements\n\n### Requirement: [LOAN-BR-002] Suspension\nThe system SHALL refuse loans to suspended members' + extra + '.\n\n#### Scenario: [LOAN-AC-003] Suspended member\n- **WHEN** a suspended member borrows\n- **THEN** the loan is refused\n'));
+}
 
 /* ---------- installation ---------- */
 
@@ -192,8 +199,7 @@ test('code-only work cannot silently drop an acceptance test; untested criteria 
   const report = ci(f.root, 'main', true);
   assert.equal(report.result, 'fail');
 
-  const g = fixture();
-  writeFileSync(g.spec, read(g.spec).replace('## Requirements\n', '## Requirements\n\n### Requirement: [LOAN-BR-002] Suspension\nThe system SHALL refuse loans to suspended members.\n\n#### Scenario: [LOAN-AC-003] Suspended member\n- **WHEN** a suspended member borrows\n- **THEN** the loan is refused\n'));
+  const g = fixture({ prepare: root => legacyRule(root) });
   const untested = checkCommand(g.root).result;
   assert.equal(untested.result, 'pass');
   assert.deepEqual(ids(untested.untested), ['LOAN-AC-003']);
@@ -398,21 +404,16 @@ test('an empty run reports every automated criterion as untested', () => {
   assert.deepEqual(result.acceptance, { total: 3, passed: 0, required: 0, untested: 3 });
 });
 
-test('criteria proven only by reports stay required through the base-branch ledger', () => {
-  const dynamic = (root: string) => {
-    const tests = join(root, 'tests/library.test.mjs');
-    writeFileSync(tests, read(tests).replace("test('[LOAN-AC-002] accept", "test('[' + ['LOAN', 'AC', '002'].join('-') + '] accept"));
-  };
-  const f = fixture({ prepare: dynamic });
-  const ledgerFile = join(f.temp, 'ledger/acceptance.json');
-  f.command('checkout', '-q', 'main');
-  assert.equal(baseline(f.root, ledgerFile).passed, 3);
-  f.command('checkout', '-q', 'feature');
-  writeFileSync(f.tests, read(f.tests).replace(/^test\('\[' \+ \['LOAN'.*$/m, ''));
-  f.commit('drop the dynamically named test');
-  assert.throws(() => ci(f.root, 'main', false, ledgerFile), /LOAN-AC-002/);
-  const unprotected = ci(f.root, 'main', false, join(f.temp, 'missing.json'));
-  assert.match(String(unprotected.notes), /No acceptance ledger/);
+test('a criterion named only at runtime is rejected: IDs must be written literally', () => {
+  const f = fixture({
+    prepare: root => {
+      const tests = join(root, 'tests/library.test.mjs');
+      writeFileSync(tests, read(tests).replace("test('[LOAN-AC-002] accept", "test('[' + ['LOAN', 'AC', '002'].join('-') + '] accept"));
+    },
+  });
+  const result = checkCommand(f.root).result;
+  assert.equal(result.result, 'fail');
+  assert.match(JSON.stringify(result.problems), /LOAN-AC-002 is named only by a test whose name is built at runtime/);
 });
 
 /* ---------- found in the hands-on trial ---------- */
@@ -445,8 +446,7 @@ test('finish stops when a changed criterion keeps its old test, even if the same
 });
 
 test('require_all_criteria makes untested criteria block; show lists outside references only', () => {
-  const f = fixture();
-  writeFileSync(f.spec, read(f.spec).replace('## Requirements\n', '## Requirements\n\n### Requirement: [LOAN-BR-002] Suspension\nThe system SHALL refuse loans to suspended members, see [LOAN-BR-001].\n\n#### Scenario: [LOAN-AC-003] Suspended member\n- **WHEN** a suspended member borrows\n- **THEN** the loan is refused\n'));
+  const f = fixture({ prepare: root => legacyRule(root, ', see [LOAN-BR-001]') });
   assert.equal(checkCommand(f.root).result.result, 'pass');
   const settings = join(f.root, '.sdd/settings.json');
   writeFileSync(settings, JSON.stringify({ ...JSON.parse(read(settings)), require_all_criteria: true }));
@@ -454,4 +454,71 @@ test('require_all_criteria makes untested criteria block; show lists outside ref
   assert.equal(strict.result, 'fail');
   assert.deepEqual(ids(strict.failing), ['LOAN-AC-003']);
   assert.deepEqual((show(f.root, 'LOAN-BR-002') as { references: string[] }).references, ['LOAN-BR-001']);
+});
+
+/* ---------- tightening: protected proof, examples from the specification ---------- */
+
+test('editing the test of an unchanged rule is shown, and blocked in frozen mode; new tests are fine', () => {
+  for (const frozen of [false, true]) {
+    const f = fixture({ settings: { frozen_acceptance: frozen } });
+    writeFileSync(f.tests, read(f.tests).replace('assert.equal(canBorrow(3), false)', 'assert.ok(true)') +
+      "\ntest('[LOAN-AC-002] another boundary', () => {});\n");
+    const local = checkCommand(f.root).result;
+    const shown = JSON.stringify(frozen ? local.problems : local.reviewHints);
+    assert.match(shown, /LOAN-AC-001: its test was edited or removed although the rule did not change/);
+    assert.doesNotMatch(shown, /LOAN-AC-002|NOTIFY-AC-001/);
+    assert.equal(local.result, frozen ? 'fail' : 'pass');
+    f.commit('weaken a test');
+    if (frozen) assert.throws(() => ci(f.root, 'main'), /LOAN-AC-001: test edited or removed/);
+    else assert.match(JSON.stringify(ci(f.root, 'main').reviewHints), /LOAN-AC-001/);
+  }
+});
+
+test('example tables flow from the specification into tests; a data-only change needs no test edit', () => {
+  const f = fixture();
+  f.restoreChange();
+  const table = (fee: string) => [
+    '## ADDED Requirements', '',
+    '### Requirement: [LOAN-BR-002] Late fee',
+    'The library SHALL charge a late fee per overdue day.', '',
+    '#### Scenario: [LOAN-AC-003] Late fee examples',
+    '- **WHEN** a loan is returned late',
+    '- **THEN** the fee matches the examples', '',
+    '| days late | fee |', '| --- | --- |', '| 1 | ' + fee + ' |', '| 3 | ' + (Number(fee) * 3).toFixed(2) + ' |', '',
+  ].join('\n');
+  mkdirSync(join(f.change, 'specs/loan-fees'));
+  writeFileSync(join(f.change, 'specs/loan-fees/spec.md'), table('0.50'));
+  f.implement();
+  writeFileSync(f.src, read(f.src) + '\nexport const lateFee = days => days * 0.5;\n');
+  writeFileSync(f.tests, read(f.tests) + [
+    "import { readFileSync } from 'node:fs';",
+    "import { lateFee } from '../src/library.mjs';",
+    "const examples = JSON.parse(readFileSync('.sdd/examples.json', 'utf8'))['LOAN-AC-003'];",
+    "for (const e of examples) test('[LOAN-AC-003] ' + e['days late'] + ' days', () => assert.equal(lateFee(Number(e['days late'])).toFixed(2), e.fee));",
+  ].join('\n') + '\n');
+  f.tick();
+  assert.deepEqual(examplesCommand(f.root, 'raise-loan-limit').criteria, ['LOAN-AC-003']);
+  assert.equal(checkCommand(f.root, 'raise-loan-limit').result.result, 'pass');
+  finish(f.root, 'raise-loan-limit');
+  assert.deepEqual(JSON.parse(read(join(f.root, '.sdd/examples.json')))['LOAN-AC-003'], [{ 'days late': '1', fee: '0.50' }, { 'days late': '3', fee: '1.50' }]);
+  f.commit('late fees');
+  assert.equal(ci(f.root, 'main').result, 'pass');
+  f.command('checkout', '-q', 'main');
+  f.command('merge', '-q', '--ff-only', 'feature');
+  f.command('checkout', '-q', 'feature');
+
+  const raise = newChange(f.root, 'raise-late-fee', 'HEAD').change;
+  const path = join(f.root, 'openspec/changes', raise);
+  writeFileSync(join(path, 'proposal.md'), '## Why\n\nLate returns block popular books.\n\n## What Changes\n\n- The late fee doubles.\n\n## Capabilities\n\n### Modified Capabilities\n\n- `loan-fees`\n\n## Impact\n\nMembers returning late.\n');
+  writeFileSync(join(path, 'tasks.md'), '## 1. Fee\n\n- [x] 1.1 Double the fee\n');
+  mkdirSync(join(path, 'specs/loan-fees'), { recursive: true });
+  writeFileSync(join(path, 'specs/loan-fees/spec.md'), table('1.00').replace('## ADDED Requirements', '## MODIFIED Requirements'));
+  writeFileSync(f.src, read(f.src).replace('days * 0.5', 'days * 1'));
+  const doubled = checkCommand(f.root, raise).result;
+  assert.equal(doubled.result, 'pass', JSON.stringify(doubled));
+  assert.equal(doubled.reviewHints, undefined, 'tests read the new values from the table');
+  assert.throws(() => examplesCommand(f.root, 'missing-change'), /Unknown active change/);
+  const broken = join(f.root, 'openspec/specs/loan-fees/spec.md');
+  writeFileSync(broken, read(broken).replace('| 3 | 1.50 |', '| 3 |'));
+  assert.throws(() => catalogOf(f.root), /examples row 2 has 1 cells, expected 2/);
 });
