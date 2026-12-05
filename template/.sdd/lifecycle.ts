@@ -49,7 +49,14 @@ function pendingIds(root: string, except?: string): Set<string> {
 
 /* ---------- native preview of a change, never touching the working tree ---------- */
 
-type Preview = { before: Catalog; after: Catalog; specs: Snapshot; touched: Set<string>; removed: Set<string> };
+type Preview = { before: Catalog; after: Catalog; specs: Snapshot; touched: Set<string>; removed: Set<string>; created: string[] };
+
+/** Replace the text of a spec's Purpose section. */
+function setPurpose(path: string, text: string) {
+  const source = read(path);
+  const next = source.replace(/(^##\s+Purpose\s*\n)[\s\S]*?(?=^##\s|(?![\s\S]))/m, '$1\n' + text + '\n\n');
+  writeFileSync(path, next);
+}
 
 /** Native artifact and task completion of a change as written, never a modified copy. */
 function requireComplete(root: string, id: string) {
@@ -81,8 +88,12 @@ function preview(configRoot: string, specs: Snapshot, source: string, id: string
     check(!existsSync(target), 'OpenSpec archive did not move change ' + id);
     const after = catalogOf(root);
     const { touched, removed } = touchedByDelta(source);
+    const specsAfter = snapshot(root);
+    // OpenSpec writes a placeholder Purpose for a new capability; people write the real one after archiving.
+    const created = [...specsAfter.keys()].filter(cap => !specs.has(cap));
+    for (const cap of created) setPurpose(join(root, 'openspec/specs', cap, 'spec.md'), 'Preview of a new capability.');
     validateNative(root, after, [...deltas(source).keys()]);
-    return { before, after, specs: snapshot(root), touched, removed };
+    return { before, after, specs: specsAfter, touched, removed, created };
   });
 }
 
@@ -322,7 +333,13 @@ export function finish(root: string, id: string, confirmTests = false) {
   native(root, 'archive', id, '--yes');
   check(!existsSync(source), 'Native archive did not remove the change');
   check(same(p!.specs, snapshot(root)), 'Archived specs differ from the checked preview; inspect git diff');
-  return { archived: id, acceptance: result.acceptance, next: 'Commit code, tests, openspec/specs and the archive together' };
+  const purpose = p!.created.map(cap => 'openspec/specs/' + cap + '/spec.md');
+  return {
+    archived: id, acceptance: result.acceptance,
+    ...(purpose.length ? { writePurpose: purpose } : {}),
+    next: (purpose.length ? 'Replace the placeholder Purpose of the new capability (' + purpose.join(', ') + ') with what it is for in business terms, then commit' : 'Commit')
+      + ' code, tests, openspec/specs and the archive together',
+  };
 }
 
 export function newChange(root: string, id: string, baseRef?: string) {
@@ -455,6 +472,9 @@ export function ci(root: string, baseRef: string, reportOnly = false) {
       let p: Preview | undefined;
       try { p = preview(baseRoot, snapshot(baseRoot), source, id, true); }
       catch (error) { errors.push('Archived change ' + id + ': ' + (error as Error).message.slice(0, 1000)); }
+      // Living specs as committed must pass strict validation too (e.g. a new capability's Purpose was written).
+      try { validateNative(headRoot, headCatalog, diff.filter(x => x.startsWith('openspec/specs/')).map(x => x.split('/')[2])); }
+      catch (error) { errors.push('Living specs: ' + (error as Error).message.slice(0, 600)); }
       if (p) {
         const drift = sameRequirements(p.after, headCatalog);
         if (drift.length) errors.push('Living specs do not match base + archived change for ' + drift.slice(0, 10).join(', ') + '; run sdd rebase ' + id);

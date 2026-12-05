@@ -31,7 +31,7 @@ A rewrite works the same way: delete what you replace, keep the acceptance tests
 3. Ask the user to confirm the proposal when the rule is ambiguous, significant or breaking. For planning only, stop here; a pull request with just the change folder is a valid proposal.
 4. Write or update acceptance tests named with the AC IDs (prefer end-to-end, black-box tests through public interfaces). Write each ID literally in the test or its data file, never assembled at runtime. For rules with numbers, put an examples table in the scenario and let the test read its rows from `.sdd/examples.json` (`check` writes it; `examples CHANGE` for running tests by hand). Implement. Tick tasks as you complete them.
 5. `check CHANGE` evaluates the code against the specs as they will be after the change. Repeat until it passes. Treat `reviewHints` seriously: a criterion whose wording changed needs a test that asserts the new rule.
-6. `finish CHANGE` checks again and archives the change into the living specs. Commit code, tests, `openspec/specs` and the archive together.
+6. `finish CHANGE` checks again and archives the change into the living specs. If it lists `writePurpose`, replace that new capability's placeholder Purpose with what the capability is for in business terms. Commit code, tests, `openspec/specs` and the archive together.
 
 A criterion that only a person can verify gets `- **MANUAL**: how to verify` in its scenario; reviewers confirm it in the pull request. Do not use it to skip writing a test.
 
