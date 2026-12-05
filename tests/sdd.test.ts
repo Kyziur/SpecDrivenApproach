@@ -502,7 +502,7 @@ test('example tables flow from the specification into tests; a data-only change 
   const delivered = finish(f.root, 'raise-loan-limit');
   assert.deepEqual(delivered.writePurpose, ['openspec/specs/loan-fees/spec.md']);
   const fees = join(f.root, 'openspec/specs/loan-fees/spec.md');
-  writeFileSync(fees, read(fees).replace(/(## Purpose\s*\n)[\s\S]*?(?=## )/, '$1\nFees members pay for returning books late.\n\n'));
+  writeFileSync(fees, read(fees).replace(/(## Purpose\s*\n)[\s\S]*?(?=## )/, '$1\nFees that members pay when they return borrowed books after the due date.\n\n'));
   assert.deepEqual(JSON.parse(read(join(f.root, '.sdd/examples.json')))['LOAN-AC-003'], [{ 'days late': '1', fee: '0.50' }, { 'days late': '3', fee: '1.50' }]);
   f.commit('late fees');
   assert.equal(ci(f.root, 'main').result, 'pass');

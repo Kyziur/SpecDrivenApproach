@@ -91,7 +91,7 @@ function preview(configRoot: string, specs: Snapshot, source: string, id: string
     const specsAfter = snapshot(root);
     // OpenSpec writes a placeholder Purpose for a new capability; people write the real one after archiving.
     const created = [...specsAfter.keys()].filter(cap => !specs.has(cap));
-    for (const cap of created) setPurpose(join(root, 'openspec/specs', cap, 'spec.md'), 'Preview of a new capability.');
+    for (const cap of created) setPurpose(join(root, 'openspec/specs', cap, 'spec.md'), 'Temporary purpose of a new capability, replaced by people after the change is archived.');
     validateNative(root, after, [...deltas(source).keys()]);
     return { before, after, specs: specsAfter, touched, removed, created };
   });
