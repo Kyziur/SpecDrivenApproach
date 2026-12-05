@@ -69,6 +69,7 @@ export function context(root: string, selected: string[] = [], change?: string) 
   for (const cap of primary) check(specs.has(cap) || delta.has(cap), 'Unknown capability: ' + cap);
   for (const entry of entries.values()) {
     if (primary.has(entry.capability)) for (const id of references(entry.body)) referenced.add(id);
+    else if (references(entry.body).some(id => primary.has(entries.get(id)?.capability ?? ''))) related.add(entry.capability);
   }
   for (const id of referenced) {
     const entry = entries.get(id);
@@ -189,7 +190,7 @@ export function main(argv = process.argv.slice(2)) {
         const family = entry.parent ?? entry.id;
         const refs = new Set(references(entry.body));
         out = bounded([...c.values()].filter(e => e.id !== entry.id &&
-          (e.id === family || e.parent === family || refs.has(e.id))).map(e => displayEntry(root, e)), max);
+          (e.id === family || e.parent === family || refs.has(e.id) || references(e.body).includes(entry.id))).map(e => displayEntry(root, e)), max);
         break;
       }
       case 'context':

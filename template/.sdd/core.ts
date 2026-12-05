@@ -1,5 +1,5 @@
 import {
-  existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, writeFileSync,
+  openSync, closeSync, existsSync, lstatSync, readFileSync, readdirSync, mkdirSync, writeFileSync,
   mkdtempSync, rmSync, copyFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -53,6 +53,7 @@ export function settings(root: string): Settings {
     data[key] = strings(data[key], key).map(p => safePath(p, key));
     check(new Set(data[key]).size === data[key].length, 'Duplicate ' + key);
   }
+  data.excluded_paths = strings(data.excluded_paths ?? [], 'excluded_paths').map(p => safePath(p, 'excluded_paths'));
   for (const key of ['source_extensions', 'test_extensions']) {
     data[key] = strings(data[key], key);
     check(data[key].every((v: string) => /^\.[a-z0-9]+$/.test(v)), 'Invalid extension in ' + key);
@@ -211,25 +212,20 @@ export function extractTree(root: string, revision: string, target: string, incl
     safePath(entry.path);
     check(entry.type === 'blob' && ['100644', '100755'].includes(entry.mode), 'Nonregular tracked input: ' + entry.path);
   }
-  if (!entries.length) return;
-  const input = Buffer.from(entries.map(e => e.sha + '\n').join(''));
-  const output = runBuffer('git', ['cat-file', '--batch'], root, input);
-  let offset = 0;
   for (const entry of entries) {
-    const end = output.indexOf(10, offset);
-    check(end >= offset, 'Truncated Git blob header');
-    const header = output.subarray(offset, end).toString('utf8').match(/^([0-9a-f]+) blob (\d+)$/);
-    check(header && header[1] === entry.sha, 'Unexpected Git blob: ' + entry.path);
-    const size = Number(header[2]);
-    check(Number.isSafeInteger(size) && size >= 0 && end + 1 + size < output.length, 'Truncated Git blob: ' + entry.path);
     const full = join(target, entry.path);
     mkdirSync(dirname(full), { recursive: true });
-    writeFileSync(full, output.subarray(end + 1, end + 1 + size));
-    offset = end + 1 + size;
-    check(output[offset] === 10, 'Malformed Git blob terminator');
-    offset++;
+    const fd = openSync(full, 'w');
+    try {
+      const result = spawnSync('git', ['cat-file', 'blob', entry.sha], {
+        cwd: root, stdio: ['ignore', fd, 'pipe'], timeout: 180_000, windowsHide: true,
+      });
+      if (result.error) throw result.error;
+      check(result.status === 0, 'Unable to extract Git blob: ' + entry.path);
+    } finally {
+      closeSync(fd);
+    }
   }
-  check(offset === output.length, 'Unexpected bytes in Git blob stream');
 }
 
 export function temp<T>(prefix: string, fn: (path: string) => T): T {

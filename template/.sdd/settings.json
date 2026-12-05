@@ -1,5 +1,6 @@
 {
   "version": 3,
+  "excluded_paths": ["README.md", "docs/"],
   "source_paths": [],
   "test_paths": [],
   "product_paths": [],

@@ -592,3 +592,51 @@ test('native replay rejects stale MODIFIED that would erase a concurrently added
   assert.throws(() => gate(f.root, 'main'), /scenario|Concurrent requirement conflict/i);
   assert.throws(() => reconcile(f.root, 'main'), /scenario|Concurrent requirement conflict/i);
 });
+
+test('unclassified new product paths fail closed', () => {
+  const f = fixture();
+  f.baseline();
+  rmSync(f.change, { recursive: true });
+  mkdirSync(join(f.root, 'services/pricing'), { recursive: true });
+  writeFileSync(join(f.root, 'services/pricing/price.mjs'), 'export const price = 10;');
+  f.commit('new module');
+  assert.throws(() => gate(f.root, 'main'), /Unclassified changed paths/);
+});
+
+test('report-only AC cannot silently lose its executed coverage', () => {
+  const f = fixture();
+  writeFileSync(f.testPath, read(f.testPath).replace("'[NOTIFY-AC-001] enabled overdue reminders'", "'[' + ['NOTIFY', 'AC', '001'].join('-') + '] enabled overdue reminders'"));
+  f.baseline();
+  rmSync(f.change, { recursive: true });
+  writeFileSync(f.testPath, read(f.testPath).split('\n').filter(line => !line.startsWith("test('[' +")).join('\n'));
+  f.commit('remove test\n\nSDD-Skip: reorganize tests without changing behavior');
+  assert.throws(() => evidence(f.root, 'main'), /No passed test for AC: NOTIFY-AC-001/);
+});
+
+test('incoming requirement references contribute to discovery', () => {
+  const f = fixture();
+  writeFileSync(f.notify, read(f.notify).replace('The system SHALL', 'See [LOAN-BR-001]. The system SHALL'));
+  assert.deepEqual(context(f.root, ['loan-policy']).consider_related.returned, ['notifications']);
+  assert(cli(f.root, 'related', 'LOAN-BR-001').returned.some((entry: { id: string }) => entry.id === 'NOTIFY-FR-001'));
+});
+
+test('policy gate rejects unsupported local schemas', () => {
+  const f = fixture();
+  f.baseline();
+  rmSync(f.change, { recursive: true });
+  const path = join(f.root, 'openspec/schemas/custom');
+  mkdirSync(path, { recursive: true });
+  writeFileSync(join(path, 'schema.yaml'), 'name: custom\n');
+  f.commit('custom schema');
+  assert.throws(() => gate(f.root, 'main'), /Custom local schemas/);
+});
+
+test('explicitly retiring a parent allows its AC identity to survive a split', () => {
+  const f = fixture();
+  const before = f.canon();
+  const after = new Map(before);
+  after.delete('LOAN-BR-001');
+  after.set('LOAN-AC-001', { ...before.get('LOAN-AC-001')!, parent: 'LOAN-FR-002' });
+  after.set('LOAN-AC-002', { ...before.get('LOAN-AC-002')!, parent: 'LOAN-FR-003' });
+  assert.doesNotThrow(() => checkContinuity(before, after, new Set(), new Set(['LOAN-BR-001'])));
+});

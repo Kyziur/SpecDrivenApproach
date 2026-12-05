@@ -123,7 +123,7 @@ export function newChange(root: string, id: string, baseRef: string) {
   requireConfigured(settings(root));
   projectConfig(root);
   check(!changes(root).length, 'An active change already exists');
-  check(!archives(root).some(p => nameOf(p) === id || nameOf(p).endsWith('-' + id) ||
+  check(!archives(root).some(p => nameOf(p) === id || nameOf(p).replace(/^\d{4}-\d{2}-\d{2}-/, '') === id ||
     (file(join(p, '.openspec.yaml')) && metadata(p)['x-sdd-id'] === id)), 'Change ID already archived: ' + id);
   native(root, 'new', 'change', identifier(id));
   return bind(root, id, baseRef);
@@ -166,6 +166,9 @@ function integrity(
   // A metadata-only edit can conflict with a concurrent Purpose edit too.
   const originalSpecs = commitSpecs(gitRoot, bound);
   const currentSpecs = commitSpecs(gitRoot, base);
+  for (const cap of contextRead(source)) {
+    check(originalSpecs.get(cap) === currentSpecs.get(cap), 'Concurrent context capability conflict: ' + cap);
+  }
   const purposes = metadata(source)['x-sdd-purpose'];
   if (purposes && typeof purposes === 'object') {
     for (const cap of Object.keys(purposes)) {
@@ -279,6 +282,7 @@ export function verify(root: string, id: string) {
       classification: 'delivery' as const,
     };
   });
+  preserveExecutedCoverage(root, head, config, assessment);
   const fingerprint = workingFingerprint(root, config);
   const evidence = runEvidence(root, config, assessment);
   check(fingerprint === workingFingerprint(root, config), 'Product tests changed delivery inputs; inspect diff before continuing');
@@ -347,6 +351,10 @@ export function gateAssessment(root: string, baseRef: string, headRef = 'HEAD', 
   const touched = archiveNames(diff);
   check(![...touched].some(n => oldNames.has(n)), 'Existing archive changed or same archive name collided; choose a unique change ID');
   check(touched.size <= 1, 'One archived delivery change per PR');
+  const unknown = diff.filter(p => !isPolicy(p) && !selectedInputs(config, p) &&
+    !under(p, config.excluded_paths ?? []));
+  check(!unknown.length, 'Unclassified changed paths: ' + JSON.stringify(bounded(unknown)));
+  check(!paths.some(p => p.startsWith('openspec/schemas/')), 'Custom local schemas are not supported by this policy');
   const productEdited = diff.some(p => !isPolicy(p) && (under(p, scope(config)) || p === LINK_FILE));
   const specEdited = diff.some(p => p.startsWith('openspec/specs/'));
   const changeEdited = diff.some(p => p.startsWith('openspec/changes/'));
@@ -400,7 +408,7 @@ export function gateAssessment(root: string, baseRef: string, headRef = 'HEAD', 
     const source = join(headRoot, ARCHIVE_PREFIX, archiveName);
     check(dir(source), 'Missing new archive directory');
     const id = changeId(source);
-    check(!archives(baseRoot).some(p => nameOf(p) === id || nameOf(p).endsWith('-' + id) ||
+    check(!archives(baseRoot).some(p => nameOf(p) === id || nameOf(p).replace(/^\d{4}-\d{2}-\d{2}-/, '') === id ||
       (file(join(p, '.openspec.yaml')) && metadata(p)['x-sdd-id'] === id)), 'Change ID already archived: ' + id);
     check(archiveName === id || archiveName.endsWith('-' + id), 'Native archive directory does not match change ID');
     const result = replay(baseRoot, prior, source, id);
@@ -424,6 +432,23 @@ export function gate(root: string, baseRef: string, headRef = 'HEAD', proposal =
   };
 }
 
+function preserveExecutedCoverage(root: string, base: string, config: Settings, assessment: Assessment) {
+  if (config.test_command.length && assessment.classification !== 'policy-only') {
+    temp('sdd-baseline-tests-', baseline => {
+      git(root, 'worktree', 'add', '--detach', baseline, base);
+      try {
+        const prior = buildCatalog(live(baseline));
+        const results = executeTests(baseline, config);
+        const previous = checkEvidence(results, prior, new Set(), new Map());
+        checkErrors(previous.errors, 'Baseline test evidence failed');
+        for (const id of previous.passed) if (assessment.catalog.has(id)) assessment.required.add(id);
+      } finally {
+        git(root, 'worktree', 'remove', '--force', baseline);
+      }
+    });
+  }
+}
+
 export function evidence(root: string, baseRef: string) {
   rootCheck(root);
   check(!dirty(root), 'Evidence requires a clean checkout of the reviewed head');
@@ -431,6 +456,7 @@ export function evidence(root: string, baseRef: string) {
   const head = resolveCommit(root, 'HEAD');
   const config = trustedConfig(root, base);
   const assessment = gateAssessment(root, base, head);
+  preserveExecutedCoverage(root, base, config, assessment);
   const result = runEvidence(root, config, assessment);
   check(resolveCommit(root, 'HEAD') === head && !dirty(root), 'Test execution changed committed checkout');
   return { head, classification: assessment.classification, ...result };
@@ -506,8 +532,10 @@ export function status(root: string, baseRef?: string) {
   const active = changes(root);
   if (active.length > 1) return { state: 'blocked', allowedNextAction: 'resolve-active-changes', blockers: ['Multiple active changes'] };
   if (!active.length) {
+    const productWork = git(root, 'status', '--porcelain', '--untracked-files=all', '--', ...scope(config));
     const work = git(root, 'status', '--porcelain', '--untracked-files=all', '--', 'openspec/specs', ARCHIVE_PREFIX);
     if (work.trim()) return { state: 'commit-and-gate', allowedNextAction: 'review-commit-and-gate', blockers: [] };
+    if (productWork.trim()) return { state: 'working-tree-edits', allowedNextAction: 'inspect-product-diff', blockers: [] };
     const base = baseRef ?? ['origin/main', 'main'].find(ref => {
       try { resolveCommit(root, ref); return true; } catch { return false; }
     });

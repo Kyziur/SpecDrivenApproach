@@ -4,6 +4,7 @@ import type { Catalog } from './requirements.ts';
 
 export type Settings = {
   version: 3;
+  excluded_paths?: string[];
   source_paths: string[];
   test_paths: string[];
   product_paths: string[];

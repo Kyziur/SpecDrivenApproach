@@ -154,7 +154,7 @@ export function checkContinuity(
   for (const entry of after.values()) {
     const old = before.get(entry.id);
     check(old || !retired.has(entry.id), 'Retired ID cannot be reused: ' + entry.id);
-    check(!old || (old.kind === entry.kind && old.parent === entry.parent), 'Stable ID changed identity/parent: ' + entry.id);
+    check(!old || (old.kind === entry.kind && (old.parent === entry.parent || (old.parent && explicitlyRemoved.has(old.parent) && !after.has(old.parent)))), 'Stable ID changed identity/parent: ' + entry.id);
   }
   for (const entry of before.values()) {
     if (after.has(entry.id)) continue;

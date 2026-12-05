@@ -33,9 +33,9 @@ Edit .sdd/settings.json. Example for the included Node library:
 }
 ```
 
-Configure **all** relevant product paths, including contracts and deployment. Paths are Git-relative, canonical, and may start with a dot. Do not configure overlapping source/test paths. An empty scope is rejected by verify/gate/activate.
+Set optional `excluded_paths` for reviewed non-product paths (for example documentation). Unknown changed paths block delivery until classified. Configure **all** relevant product paths, including contracts and deployment. Paths are Git-relative, canonical, and may start with a dot. Do not configure overlapping source/test paths. An empty scope is rejected by verify/gate/activate.
 
-The command is an executable and argument array, not a shell string. Configure stack-specific setup (e.g. .NET SDK, restore, npm ci) in a reviewed product CI workflow or a test script. Test command must emit fresh JUnit XML or TRX beneath the ignored .sdd/results directory. For example, .NET can use dotnet test with a TRX logger and results directory; choose an AC name/category or supported property that actually survives into the report. Check the report for the exact ID before relying on it. Multiple reports are supported. Do not commit generated reports.
+The command is an executable and argument array, not a shell string. Configure stack-specific setup (e.g. .NET SDK, restore, npm ci) in a reviewed product CI workflow or a test script. The command must work in a fresh detached Git worktree of the baseline as well as the proposed checkout. Include required repository-local dependency restore in the command or its reviewed script. Test command must emit fresh JUnit XML or TRX beneath the ignored .sdd/results directory. For example, .NET can use dotnet test with a TRX logger and results directory; choose an AC name/category or supported property that actually survives into the report. Check the report for the exact ID before relying on it. Multiple reports are supported. Do not commit generated reports.
 
 For existing products:
 
