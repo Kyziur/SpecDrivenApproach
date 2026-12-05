@@ -20,7 +20,9 @@ Questions and analysis change nothing.
 
 ## Decide: does the business change?
 
-**No — the code changes, the business does not** (refactor, bug fix that restores specified behavior, new architecture, rewrite from scratch): create no change artifacts. Work, then run `check` until it passes. A rewrite works the same way: delete what you replace, keep the acceptance tests, and implement until `check` is green. `check` lists every failing criterion with its business rule.
+**No — the code changes, the business does not** (refactor, bug fix that restores specified behavior, new architecture, rewrite from scratch): create no change artifacts. Work, then run `check` until it passes. `check` lists every failing criterion with its business rule.
+
+A rewrite works the same way: delete what you replace, keep the acceptance tests, implement until `check` is green. Before deleting, run `check --all`: criteria without a test are not protected, so add their acceptance tests first or tell the user. The acceptance tests define how the system is started and called (commands, endpoints, data shapes); read them before designing the new implementation, and do not change their assertions.
 
 **Yes — a business rule, process step or outcome is new or different** (including a bug in behavior the spec does not describe yet):
 
@@ -37,5 +39,6 @@ A criterion that only a person can verify gets `- **MANUAL**: how to verify` in 
 
 - Never edit `openspec/specs` directly for rule changes; use a change. Typos and Purpose text may be edited directly.
 - Do not weaken, skip or delete an acceptance test to make `check` pass. If a criterion is wrong, change the business rule through a change and say so.
-- After `git rebase` of a branch with a change: `rebase CHANGE`. If it lists requirements, merge their current wording into your delta, then `rebase CHANGE --resolved` and `check CHANGE`.
+- After `git rebase` of a branch with a change: `rebase CHANGE`. If it lists requirements, someone else changed the same business rule: ask the user how the two changes combine, write that into your delta, then `rebase CHANGE --resolved` and `check CHANGE`.
+- `finish` stops when a criterion's wording changed but its test did not. Update the test to assert the new rule; use `--confirm-tests` only when the test already does (e.g. through shared test data).
 - Report the `check` result; never claim completion when it fails.

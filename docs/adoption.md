@@ -27,6 +27,7 @@ The installer adds `.sdd/` (CLI, pinned OpenSpec, settings), the skill in `.agen
 - `test_command` is an argument array (no shell). It must leave JUnit XML or TRX files under `.sdd/results/`. Examples: Node `node --test --test-reporter=junit --test-reporter-destination=.sdd/results/junit.xml tests/`; Playwright `npx playwright test --reporter=junit` with `PLAYWRIGHT_JUNIT_OUTPUT_NAME=.sdd/results/e2e.xml` set in a script; .NET `dotnet test --logger trx --results-directory .sdd/results`; pytest `pytest --junitxml=.sdd/results/junit.xml`. Wrap setup (dependencies, starting the app for e2e) in a script and call the script.
 - Leave `test_command` empty if another CI step produces the reports; `check` then reads whatever is in `.sdd/results/`.
 - `acceptance_paths` limits where test names are searched for AC IDs. Empty means the whole repository except `openspec/`, `.sdd/` and Markdown.
+- `require_all_criteria: true` makes every non-manual criterion required in `check` and CI. Use it once the specification is fully covered: then the code can be deleted and rebuilt from the specification and its acceptance tests alone.
 - Put AC IDs in test names (or JUnit property / TRX category or trait `AcceptanceCriteria`). Check one report once to see the ID survives.
 
 ## 3. Write or migrate the specification

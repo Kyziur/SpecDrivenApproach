@@ -207,7 +207,7 @@ test('business change: a changed criterion needs a changed test, then finish arc
   f.restoreChange();
   assert.equal(status(f.root).activeChanges[0].stage, 'implement');
   const early = checkCommand(f.root, 'raise-loan-limit').result;
-  assert.match(JSON.stringify(early.reviewHints), /LOAN-AC-001 changed but no file naming it changed/);
+  assert.match(JSON.stringify(early.reviewHints), /LOAN-AC-001 wording changed but no test block naming it changed/);
   assert.throws(() => finish(f.root, 'raise-loan-limit'), /tasks not complete/);
   f.implement();
   f.tick();
@@ -413,4 +413,45 @@ test('criteria proven only by reports stay required through the base-branch ledg
   assert.throws(() => ci(f.root, 'main', false, ledgerFile), /LOAN-AC-002/);
   const unprotected = ci(f.root, 'main', false, join(f.temp, 'missing.json'));
   assert.match(String(unprotected.notes), /No acceptance ledger/);
+});
+
+/* ---------- found in the hands-on trial ---------- */
+
+test('finish stops when a changed criterion keeps its old test, even if the same file changed elsewhere', () => {
+  const f = fixture();
+  f.restoreChange();
+  const delta = join(f.change, 'specs/loan-policy/spec.md');
+  writeFileSync(delta, [
+    '## MODIFIED Requirements', '',
+    '### Requirement: [LOAN-BR-001] Concurrent loan limit',
+    'The system SHALL reject new loans when a member already has three active loans.', '',
+    '#### Scenario: [LOAN-AC-001] Member reaches the limit',
+    '- **WHEN** a member with three active loans requests another loan',
+    '- **THEN** the request is rejected', '',
+    '#### Scenario: [LOAN-AC-002] Member below the limit',
+    '- **WHEN** a member with two active loans requests another loan',
+    '- **THEN** the request is accepted and the due date is shown', '',
+  ].join('\n'));
+  writeFileSync(f.tests, read(f.tests) + "\ntest('unrelated new test', () => {});\n");
+  f.tick();
+  const checked = checkCommand(f.root, 'raise-loan-limit').result;
+  assert.equal(checked.result, 'pass');
+  assert.match(JSON.stringify(checked.reviewHints), /LOAN-AC-002 wording changed but no test block/);
+  assert.doesNotMatch(JSON.stringify(checked.reviewHints), /LOAN-AC-001/);
+  assert.throws(() => finish(f.root, 'raise-loan-limit'), /Nothing archived[\s\S]*LOAN-AC-002/);
+  assert.equal(finish(f.root, 'raise-loan-limit', true).archived, 'raise-loan-limit');
+  f.commit('deliver with confirmed tests');
+  assert.match(JSON.stringify(ci(f.root, 'main').reviewHints), /LOAN-AC-002/);
+});
+
+test('require_all_criteria makes untested criteria block; show lists outside references only', () => {
+  const f = fixture();
+  writeFileSync(f.spec, read(f.spec).replace('## Requirements\n', '## Requirements\n\n### Requirement: [LOAN-BR-002] Suspension\nThe system SHALL refuse loans to suspended members, see [LOAN-BR-001].\n\n#### Scenario: [LOAN-AC-003] Suspended member\n- **WHEN** a suspended member borrows\n- **THEN** the loan is refused\n'));
+  assert.equal(checkCommand(f.root).result.result, 'pass');
+  const settings = join(f.root, '.sdd/settings.json');
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(read(settings)), require_all_criteria: true }));
+  const strict = checkCommand(f.root).result;
+  assert.equal(strict.result, 'fail');
+  assert.deepEqual(ids(strict.failing), ['LOAN-AC-003']);
+  assert.deepEqual((show(f.root, 'LOAN-BR-002') as { references: string[] }).references, ['LOAN-BR-001']);
 });

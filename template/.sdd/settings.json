@@ -3,5 +3,6 @@
   "base_branch": "main",
   "test_command": [],
   "test_timeout_minutes": 30,
-  "acceptance_paths": []
+  "acceptance_paths": [],
+  "require_all_criteria": false
 }

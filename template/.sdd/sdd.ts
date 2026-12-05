@@ -44,7 +44,7 @@ export function show(root: string, target: string) {
     return {
       id: entry.id, kind: entry.kind, title: entry.title, capability: entry.capability, parent: entry.parent,
       manual: entry.manual, path: rel(root, entry.path), markdown: entry.body,
-      references: references(entry.body).filter(id => id !== entry.id),
+      references: references(entry.body).filter(id => id !== entry.id && catalog.get(id)?.parent !== entry.id),
       referencedBy: [...catalog.values()].filter(e => e.kind !== 'AC' && e.id !== entry.id && references(e.body).includes(entry.id)).map(e => e.id),
     };
   }
@@ -99,6 +99,7 @@ Change the business
   new CHANGE                 start an OpenSpec change (proposal, requirement delta, tasks)
   check CHANGE               check the code against the specs as they will be after CHANGE
   finish CHANGE              check, then archive CHANGE into the living specs
+                             (stops when a changed criterion's test did not change; --confirm-tests)
   rebase CHANGE [--resolved] after git rebase: reopen if archived, list requirements changed on the
                              base; re-anchor once they are merged into the delta
 
@@ -132,7 +133,7 @@ export function main(argv = process.argv.slice(2)) {
       args, allowPositionals: true,
       options: {
         base: { type: 'string' }, all: { type: 'boolean' }, 'report-only': { type: 'boolean' }, limit: { type: 'string' },
-        resolved: { type: 'boolean' }, baseline: { type: 'string' }, out: { type: 'string' },
+        resolved: { type: 'boolean' }, baseline: { type: 'string' }, out: { type: 'string' }, 'confirm-tests': { type: 'boolean' },
       },
     });
     const [command, ...rest] = positionals;
@@ -156,7 +157,7 @@ export function main(argv = process.argv.slice(2)) {
         failed = result.result !== 'pass';
         break;
       }
-      case 'finish': out = finish(root, one()); break;
+      case 'finish': out = finish(root, one(), values['confirm-tests']); break;
       case 'rebase': out = rebase(root, one(), values.base, values.resolved); break;
       case 'baseline':
         check(values.out, 'Usage: sdd baseline --out FILE');
@@ -175,7 +176,8 @@ export function main(argv = process.argv.slice(2)) {
       }
       default: throw new Error(USAGE);
     }
-    console.log(JSON.stringify(out, null, 2));
+    // Agents read piped output: compact JSON costs fewer tokens; people at a terminal get it indented.
+    console.log(JSON.stringify(out, null, process.stdout.isTTY ? 2 : undefined));
     return failed ? 1 : 0;
   } catch (error) {
     console.error('SDD: ' + (error as Error).message.slice(0, 8000));

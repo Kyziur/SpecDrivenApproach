@@ -59,7 +59,7 @@ Run as `node .sdd/sdd.ts <command>` from the product root. Output is compact JSO
 - living requirements changed without an archived OpenSpec change, or differ from base + archived change; the archived change's artifacts or tasks are incomplete;
 - an ID was removed without `REMOVED` or reused after retirement; the change has no valid base anchor, or a requirement it rewrites was changed on the base branch since.
 
-When a criterion's wording changed but no file naming it changed, `check` and the PR summary show a review hint: the old test may prove the old rule. It is a hint, not a gate, because a file-level signal gives both false passes and false blocks.
+When a criterion's wording changed but no test block naming it changed (from the line naming the criterion to the next criterion), the old test may still prove the old rule. `finish` stops until the test is updated or the agent confirms with `--confirm-tests`; CI shows it to the reviewer as a hint, because shared helpers or data files can legitimately carry the change.
 
 Scenarios that only a person can verify carry `- **MANUAL**: procedure`; they are not test-required and are listed in the pull-request summary for reviewers. Because the marker lives in the specification, adding it is itself a reviewed business change.
 

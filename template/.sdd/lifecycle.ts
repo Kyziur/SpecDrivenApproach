@@ -111,22 +111,46 @@ function integrity(gitRoot: string, revision: string, historyRoot: string, sourc
   return errors;
 }
 
-/** Criteria whose wording changed but no test naming them changed: the old test proves the old rule. */
-function unchangedTests(root: string, config: Settings, before: Catalog, after: Catalog, changedFiles: Set<string>, revision?: string): string[] {
-  const modified = [...after.values()].filter(e => e.kind === 'AC' && !e.manual && before.has(e.id) && before.get(e.id)!.body !== e.body);
-  return modified.map(e => e.id).filter(id => {
-    const args = ['-l', ...(revision ? [] : ['--untracked']), '-F', '-e', id, ...(revision ? [revision] : []), '--', ...pathspecs(config)];
-    const files = gitGrep(root, args).split(/\r?\n/).filter(Boolean).map(line => revision ? line.slice(revision.length + 1) : line);
-    // No test names it at all: the acceptance check reports it as missing instead.
-    return files.length > 0 && !files.some(f => changedFiles.has(f));
-  });
+/** New-file line numbers touched by the diff, or 'all' for a new file. */
+function changedLines(root: string, base: string, path: string, head?: string): Set<number> | 'all' {
+  if (!head && git(root, 'ls-files', '-o', '--exclude-standard', '--', path).trim()) return 'all';
+  const diff = git(root, 'diff', '-U0', '--no-color', '--no-renames', base, ...(head ? [head] : []), '--', path);
+  if (/^new file mode/m.test(diff)) return 'all';
+  const lines = new Set<number>();
+  for (const hunk of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const from = Number(hunk[1]);
+    const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
+    for (let line = from; line < from + count; line++) lines.add(line);
+  }
+  return lines;
 }
 
-function workingChanges(root: string, base: string): Set<string> {
-  return new Set([
-    ...git(root, 'diff', '--name-only', '-z', base).split('\0'),
-    ...git(root, 'ls-files', '-o', '--exclude-standard', '-z').split('\0'),
-  ].filter(Boolean));
+/**
+ * Criteria whose wording changed while no test block naming them changed: the old test may still
+ * prove the old rule. A block runs from a line naming the criterion to the next line naming another
+ * criterion. A review hint, not a gate: shared helpers and data files can legitimately carry the change.
+ */
+function unchangedTests(root: string, config: Settings, before: Catalog, after: Catalog, base: string, head?: string): string[] {
+  const modified = [...after.values()].filter(e => e.kind === 'AC' && !e.manual && before.has(e.id) && before.get(e.id)!.body !== e.body);
+  return modified.map(e => e.id).filter(id => {
+    const args = ['-l', ...(head ? [] : ['--untracked']), '-F', '-e', id, ...(head ? [head] : []), '--', ...pathspecs(config)];
+    const files = gitGrep(root, args).split(/\r?\n/).filter(Boolean).map(line => head ? line.slice(head.length + 1) : line);
+    // No test names it at all: the acceptance check reports it as missing instead.
+    if (!files.length) return false;
+    return !files.some(path => {
+      const changed = changedLines(root, base, path, head);
+      if (changed === 'all') return true;
+      const text = head ? git(root, 'show', head + ':' + path) : read(join(root, path));
+      const lines = text.split(/\r?\n/);
+      return lines.some((line, index) => {
+        if (!line.includes(id)) return false;
+        let last = index + 1;
+        while (last < lines.length && !(lines[last].match(AC_TOKEN) ?? []).some(other => other !== id)) last++;
+        for (let n = index + 1; n <= last; n++) if (changed.has(n)) return true;
+        return false;
+      });
+    });
+  });
 }
 
 /* ---------- evidence: one test run, verdict per acceptance criterion ---------- */
@@ -140,7 +164,8 @@ function item(entry: Entry, catalog: Catalog, verdict: Item['verdict']): Item {
 type EvidenceOptions = { all?: boolean; changed: Set<string>; referenced: Set<string>; pending: Set<string> };
 function acceptance(root: string, config: Settings, catalog: Catalog, options: EvidenceOptions) {
   const criteria = [...catalog.values()].filter(e => e.kind === 'AC');
-  const required = criteria.filter(e => !e.manual && (options.all || options.changed.has(e.id) || options.referenced.has(e.id)));
+  const all = options.all || config.require_all_criteria;
+  const required = criteria.filter(e => !e.manual && (all || options.changed.has(e.id) || options.referenced.has(e.id)));
   const run = runTests(root, config);
   const available = hasReports(root);
   const results: TestResult[] = available ? readReports(root) : [];
@@ -156,7 +181,9 @@ function acceptance(root: string, config: Settings, catalog: Catalog, options: E
     ...evaluation.unknown.map(id => 'Test names unknown or retired acceptance criterion ' + id),
   ];
   return {
-    ran: run.ran, errors, failing, untested, manual, failedTests: evaluation.failedTests,
+    ran: run.ran, errors, failing, untested, manual,
+    // Failing tests that name a criterion already appear under `failing`.
+    failedTests: results.filter(t => t.outcome === 'failed' && !t.ids.length).map(t => t.name),
     passed: criteria.filter(e => evaluation.verdicts.get(e.id) === 'passed').length,
     required: required.length, total: criteria.length,
   };
@@ -182,8 +209,8 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
     catalog = p.after;
     changed = changedIds(p.before, p.after);
     errors.push(...integrity(root, 'HEAD', root, source, p));
-    hints.push(...unchangedTests(root, config, p.before, p.after, workingChanges(root, base))
-      .map(ac => ac + ' changed but no file naming it changed: make sure its test asserts the new rule'));
+    hints.push(...unchangedTests(root, config, p.before, p.after, base)
+      .map(ac => ac + ' wording changed but no test block naming it changed: make sure its test asserts the new rule'));
   }
   const referenced = new Set([...referencedAcs(root, config), ...referencedAcs(root, config, base)]);
   const evidence = acceptance(root, config, catalog, { all: options.all, changed, referenced, pending: pendingIds(root, id) });
@@ -199,19 +226,23 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
     reviewHints: some(hints, 20),
     next: errors.length
       ? 'Make the failing acceptance criteria pass (sdd show ID for the business rule), then run check again'
-      : id ? 'sdd finish ' + id : 'Done. Untested criteria are candidates for new acceptance tests.',
+      : hints.length ? 'Resolve reviewHints first: a changed criterion needs its test to assert the new rule'
+        : id ? 'sdd finish ' + id : 'Done. Untested criteria are candidates for new acceptance tests.',
   };
   mkdirSync(join(root, RESULTS), { recursive: true });
   writeFileSync(join(root, RESULTS, 'last-check.json'), JSON.stringify({ at: new Date().toISOString(), ...result }, null, 2));
   return { result, preview: p };
 }
 
-export function finish(root: string, id: string) {
+export function finish(root: string, id: string, confirmTests = false) {
   requireFullHistory(root);
   const source = changeDir(root, id);
   requireComplete(root, id);
   const { result, preview: p } = checkCommand(root, id);
   check(result.result === 'pass', 'Check failed; nothing archived: ' + JSON.stringify({ failing: result.failing, problems: result.problems }));
+  // The most common slip: a rule changed, its old test still passes. Stop the agent; a reviewer sees it in CI.
+  check(!result.reviewHints || confirmTests, 'Nothing archived. ' + result.reviewHints?.items.join('; ') +
+    '. Update those tests to assert the new rule, or run finish ' + id + ' --confirm-tests if they already do.');
   native(root, 'archive', id, '--yes');
   check(!existsSync(source), 'Native archive did not remove the change');
   check(same(p!.specs, snapshot(root)), 'Archived specs differ from the checked preview; inspect git diff');
@@ -283,7 +314,8 @@ export function status(root: string) {
         ? { id, stage: 'implement', tasks: progress.complete + '/' + progress.total, next: 'implement, then sdd check ' + id }
         : { id, stage: 'finish', tasks: progress.complete + '/' + progress.total, next: 'sdd finish ' + id };
     } catch (error) {
-      return { id, stage: 'blocked', problem: (error as Error).message.slice(0, 1000) };
+      const message = (error as Error).message;
+      return { id, stage: 'blocked', problem: (message.match(/Error: [^\n]+/)?.[0] ?? message.split('\n')[0]).slice(0, 300) };
     }
   });
   let pendingArchive = '';
@@ -361,7 +393,7 @@ export function ci(root: string, baseRef: string, reportOnly = false, ledgerPath
     copyConfig(baseRoot, headRoot);
     const baseCatalog = catalogOf(baseRoot);
     const headCatalog = catalogOf(headRoot);
-    let classification = 'code';
+    let classification = diff.some(p => !p.startsWith('openspec/')) ? 'code' : 'specification';
     let changed = new Set<string>();
     const oldNames = archiveNames(treePaths(root, base, ARCHIVE));
     const touched = archiveNames(diff);
@@ -382,8 +414,8 @@ export function ci(root: string, baseRef: string, reportOnly = false, ledgerPath
         errors.push(...integrity(root, base, baseRoot, source, p));
       }
       changed = changedIds(baseCatalog, headCatalog);
-      hints.push(...unchangedTests(root, config, baseCatalog, headCatalog, new Set(diff), head)
-        .map(ac => ac + ' wording changed but no file naming it changed: confirm its test asserts the new rule'));
+      hints.push(...unchangedTests(root, config, baseCatalog, headCatalog, base, head)
+        .map(ac => ac + ' wording changed but no test block naming it changed: confirm its test asserts the new rule'));
     } else {
       const drift = sameRequirements(baseCatalog, headCatalog);
       if (drift.length) errors.push('Business requirements changed without an OpenSpec change (' + drift.slice(0, 10).join(', ') + '); use sdd new');
@@ -396,7 +428,7 @@ export function ci(root: string, baseRef: string, reportOnly = false, ledgerPath
       try { native(headRoot, 'validate', proposal, '--strict'); }
       catch (error) { errors.push('Proposal ' + proposal + ' is invalid: ' + (error as Error).message.slice(0, 500)); }
     }
-    if (proposals.length) classification += ' + proposal ' + proposals.join(', ');
+    if (proposals.length) classification = (classification === 'specification' ? '' : classification + ' + ') + 'proposal ' + proposals.join(', ');
     const referenced = new Set([...referencedAcs(root, config, base), ...referencedAcs(root, config, head), ...previouslyPassed]);
     const evidence = acceptance(root, config, headCatalog, { changed, referenced, pending: pendingIds(headRoot) });
     errors.push(...evidence.errors);
