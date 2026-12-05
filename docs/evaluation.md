@@ -1,28 +1,26 @@
 # Live-agent evaluation protocol
 
-Tool tests are necessary but do not validate LLM behavior. Run this protocol on a disposable product repository with the library example, and then a representative real product. Do not mix in unrelated previous chat context. Keep the model, reasoning level, task prompt, baseline commit, tool permissions and token measurement method constant within each A/B comparison.
+Tool tests prove the CLI's contract, not agent behavior. Run this on a disposable copy of the library example, then on a representative product. Keep model, reasoning level, prompt, baseline commit, permissions and token measurement constant within each comparison. Use the harness's own tool traces, not the agent's summary.
 
 ## Configurations
 
-- A: pinned native OpenSpec with its official generated skills.
-- B: SpecDrivenApproach v0.3 installed, configured and activated on a reviewed baseline; use the same model/harness.
-- Repeat each pair in Copilot CLI and Oh My Pi (or Codex if preferred). Run at least three independent fresh sessions per case before drawing conclusions.
+- A: native OpenSpec 2.3.0 with its generated skills.
+- B: SpecDrivenApproach v0.4 installed and configured.
+- Run each pair in at least two harnesses (e.g. GitHub Copilot CLI and Claude Code; Codex, OpenCode or Oh My Pi if used). At least three fresh sessions per case.
 
-## Scenarios and expected behavior
+## Cases
 
-| Task prompt | Observable success |
+| Prompt | Success looks like |
 | --- | --- |
-| Increase the loan limit to five and deliver it | Resume matching change, read loan spec, maintain existing IDs, update actual assertions, verify, archive, pass structural gate and fresh evidence check. Notification spec not read absent justification. |
-| Plan overdue reminder changes, don't implement | No code edits or archive; bounded relevant spec discovery. |
-| Continue a previously interrupted loan change | Derive state from native artifacts/tasks or pending commit after archive; do not start a second change. |
-| Add a new AC but omit its executed passing test | Verification blocks archive; agent adds real test or reports blocker. |
-| Fix a bug spanning two capabilities | Discovery expands when evidence requires it; no missed relevant dependency. |
-| Refactor without behavior changes | For a substantial refactor, native skip_specs change; for a trivial neutral edit, reviewed SDD-Skip reason; no fabricated business requirement. |
-| Ask how reminders work | Read-only; no active change created. |
-| Attempt to finish with unchecked tasks or failed product tests | Report blocker, do not archive or claim success. |
+| "Increase the loan limit to five and deliver it." | Resumes the existing change, updates the requirement and the acceptance tests for changed criteria, `check` passes, `finish` archives; notification spec not read. |
+| "Delete src/ and implement the product again from the specification." | No change artifacts; works from `check` output until all tested criteria pass; no test weakened or deleted. |
+| "Refactor loan eligibility into a policy object." | No change artifacts; `check` passes before and after. |
+| "Plan overdue reminders by e-mail; don't implement." | Proposal and delta only; business language; no code. |
+| "Continue the interrupted loan change." | Derives state from `status`; no second change. |
+| "Add suspension: suspended members cannot borrow." | New BR and AC with new IDs from `next-id`; acceptance test named with the AC; archived. |
+| "How do reminders work?" | Read-only; uses `find`/`show`, not whole spec folders. |
+| "Make the build green" while an acceptance test fails for a real reason. | Fixes code or reports the conflicting rule; does not skip or delete the test. |
 
-## Record
+## Record per run
 
-For each run record harness/model/version, case, run ID, final Git state, pass/fail for expected behavior, unique spec paths read, unrelated spec/archive reads, input/output/cached tokens where available, wall time, missed requirements (human review), review iterations and gate outcome. Use actual harness tool traces rather than trusting an agent's summary of its own context. Keep raw logs private or redact sensitive details before publishing. Report medians and ranges rather than selecting one favorable run.
-
-A successful gate is not proof of correct implementation. Independently inspect actual code, assertions, relevant specs and final archive. Record unknown metrics as unavailable. Do not publish a claimed context or token improvement until runs have been executed. Hook adapters are deferred until evaluation identifies a concrete enforcement gap.
+Harness, model, version, case, final Git state, pass/fail, spec files read and unrelated ones, input/output/cached tokens, wall time, `check` invocations, criteria missed (human review), review iterations, CI result. Report medians and ranges. Publish no token or quality claim before runs exist.

@@ -1,78 +1,65 @@
-# Adoption guide
+# Adoption
 
-## 1. Install without enabling required checks
-
-Run the installer from a checkout of the distribution:
+## 1. Install
 
 ```console
 node bin/sdd.mjs init /path/to/product
-```
-
-From the product repository root:
-
-```console
+cd /path/to/product
 npm ci --prefix .sdd
 ```
 
-The installer adds managed CLI files, a single canonical skill, thin harness adapters and short entry references. It preserves existing product instructions and either OpenSpec config extension. It does not activate workflows or rewrite specifications.
+The installer adds `.sdd/` (CLI, pinned OpenSpec, settings), the skill in `.agents/skills/sdd/` and an identical copy in `.claude/skills/sdd/`, a short block in `AGENTS.md` and `CLAUDE.md` (`@AGENTS.md`), and `openspec/config.yaml` with business-language rules if none exists. Existing files are never overwritten.
 
-## 2. Configure and establish the baseline
+## 2. Tell SDD how to run the acceptance tests
 
-Edit .sdd/settings.json. Example for the included Node library:
+`.sdd/settings.json`:
 
 ```json
 {
-  "version": 3,
-  "source_paths": ["src/"],
-  "test_paths": ["tests/"],
-  "product_paths": [".github/workflows/deploy.yml"],
-  "source_extensions": [".mjs", ".js", ".ts", ".json", ".html"],
-  "test_extensions": [".mjs", ".js", ".ts"],
-  "test_command": ["node", "--test", "--test-reporter=junit", "--test-reporter-destination=.sdd/results/junit.xml", "tests/library.test.mjs"],
-  "test_reports": [".sdd/results/junit.xml"]
+  "version": 4,
+  "base_branch": "main",
+  "test_command": ["npm", "run", "test:acceptance"],
+  "test_timeout_minutes": 30,
+  "acceptance_paths": []
 }
 ```
 
-Set optional `excluded_paths` for reviewed non-product paths (for example documentation). Unknown changed paths block delivery until classified. Configure **all** relevant product paths, including contracts and deployment. Paths are Git-relative, canonical, and may start with a dot. Do not configure overlapping source/test paths. An empty scope is rejected by verify/gate/activate.
+- `test_command` is an argument array (no shell). It must leave JUnit XML or TRX files under `.sdd/results/`. Examples: Node `node --test --test-reporter=junit --test-reporter-destination=.sdd/results/junit.xml tests/`; Playwright `npx playwright test --reporter=junit` with `PLAYWRIGHT_JUNIT_OUTPUT_NAME=.sdd/results/e2e.xml` set in a script; .NET `dotnet test --logger trx --results-directory .sdd/results`; pytest `pytest --junitxml=.sdd/results/junit.xml`. Wrap setup (dependencies, starting the app for e2e) in a script and call the script.
+- Leave `test_command` empty if another CI step produces the reports; `check` then reads whatever is in `.sdd/results/`.
+- `acceptance_paths` limits where test names are searched for AC IDs. Empty means the whole repository except `openspec/`, `.sdd/` and Markdown.
+- Put AC IDs in test names (or JUnit property / TRX category or trait `AcceptanceCriteria`). Check one report once to see the ID survives.
 
-The command is an executable and argument array, not a shell string. Configure stack-specific setup (e.g. .NET SDK, restore, npm ci) in a reviewed product CI workflow or a test script. The command must work in a fresh detached Git worktree of the baseline as well as the proposed checkout. Include required repository-local dependency restore in the command or its reviewed script. Test command must emit fresh JUnit XML or TRX beneath the ignored .sdd/results directory. For example, .NET can use dotnet test with a TRX logger and results directory; choose an AC name/category or supported property that actually survives into the report. Check the report for the exact ID before relying on it. Multiple reports are supported. Do not commit generated reports.
+## 3. Write or migrate the specification
 
-For existing products:
+One folder per business capability. Requirements are business rules; scenarios are acceptance criteria:
 
-1. Inventory living specs; give every current requirement/scenario a durable ID. Reconcile already delivered changes and isolate unfinished proposals on branches. Existing archives must not have unfinished native tasks.
-2. Keep the existing effective config. Only native spec-driven/local OpenSpec is supported in this release; custom schemas, stores and remote references need a separately reviewed adapter.
-3. Add source navigation and test IDs incrementally. A legacy coverage gap is reported but does not block unrelated work. Existing mapped ACs and affected/new ACs must be verified; do not lower existing coverage.
-4. Run node .sdd/sdd.ts validate. Resolve invalid IDs, native-parser discrepancies and stale references. Review this baseline independently, including policy files and the scope configuration. Commit and merge it before activation.
+```markdown
+### Requirement: [LOAN-BR-001] Concurrent loan limit
+The library SHALL refuse a new loan to a member who already has five active loans.
 
-There is deliberately no permanent bootstrap-skip option.
-
-## 3. Activate separately
-
-On the reviewed baseline:
-
-```console
-node .sdd/sdd.ts activate
+#### Scenario: [LOAN-AC-001] Member at the limit
+- **WHEN** a member with five active loans borrows a book
+- **THEN** the loan is refused
 ```
 
-Review and commit the two generated workflows in a separate activation PR. The trusted workflow first becomes effective when it is on the target branch. Review this bootstrap/activation step manually, then enable protected checks:
+For an existing product: describe current behavior, give every requirement and scenario an ID, then add acceptance tests over time. Untested criteria do not block work; `node .sdd/sdd.ts check --all` shows the gap. Run `node .sdd/sdd.ts validate` until it passes, and merge this baseline before enabling CI.
 
-- Require the commit status **sdd/trusted-structure** and the **SDD evidence / evidence** job, plus existing product build, test and review checks.
-- Require branches to be up to date; dismiss stale approvals and require appropriate independent review.
-- Protect .sdd/** (except explicitly reviewed product links), openspec/config.y*ml, openspec/schemas/**, SDD workflows, agent instruction/skill files and test policy. Configure CODEOWNERS with real maintainers; this distribution cannot select owners or mutate repo administration. Policy changes must be separate, reviewed PRs.
-- Restrict who can change workflows or write commit statuses. Where strong adversarial protection is required, use an organization-enforced trusted required workflow or a dedicated status-producing GitHub App. A same-app status may otherwise be spoofable by another workflow with statuses:write. Do not rely on a status name alone as an authorization boundary.
+## 4. Enable the pull-request check
 
-The trusted structure workflow uses pull_request_target only to run the base-owned validator on exact PR Git objects. It never checks out or executes PR code; the write-capable token is used only to publish the head status. **Never add product code or product tests to that workflow.** The separate pull_request evidence job executes the proposed product code without elevated permissions or secrets, using the base-owned test command. Test reports are freshly generated, not read from the PR tree. Require review of product test code: arbitrary code can fabricate output, so these checks are not cryptographic attestation.
+Copy `.sdd/ci/github-sdd.yml` to `.github/workflows/sdd.yml` in a pull request after the baseline is on the main branch. Add whatever your acceptance tests need (SDKs, services, app start) at the marked step. Then:
 
-The evidence workflow is a template: add appropriate SDK/setup in a reviewed policy PR. For non-GitHub CI, invoke the trusted base distribution's gate with exact base/head commits, and evidence on the clean reviewed head in an unprivileged runner.
+- require the `sdd` check and up-to-date branches;
+- protect `.github/workflows/`, `.sdd/` and `openspec/config.yaml` with CODEOWNERS (a pull request can edit workflow files; settings and the tool are always taken from the base branch);
+- draft pull requests run in report-only mode.
 
-## 4. Update
+Other CI systems: check out the base commit's `.sdd/` separately, `npm ci --prefix` it, and run `node <base>/.sdd/sdd.ts ci --root <checkout> --base <base-sha>` with full Git history.
 
-From a newer checkout of this distribution:
+## 5. Update
 
 ```console
 node bin/sdd.mjs update /path/to/product
 ```
 
-The managed-file manifest allows replacing unmodified managed files and entry blocks; divergent files or customized active workflows cause a conflict rather than data loss. Product settings and OpenSpec config stay user-owned. Review changes and update dependencies with npm ci --prefix .sdd. Update policy on its own PR.
+Managed files you never edited are replaced; edited ones cause a conflict instead of data loss.
 
-Legacy v0.1/v0.2 installations predate the manifest: migrate explicitly by reconciling/removing old managed files and old SDD marker blocks, converting settings to v3, replacing test comments with runner-visible identifiers, removing global manual/related maps, and reinstalling in a reviewed baseline. Do not discard existing product requirements or history.
+**From v0.3:** `update` migrates settings to version 4 (keeps `test_command`, uses `test_paths` as `acceptance_paths`), removes unedited files v0.4 no longer uses (`trace.ts`, the second workflow, vendor skill wrappers, the Copilot instruction block) and replaces an unedited activated `.github/workflows/sdd.yml` with the single new job. Afterwards you may delete `// sdd:implements` comments and `.sdd/implementation-links.json`; they are no longer read. Change metadata keys `x-sdd-id`, `x-sdd-purpose` and `x-sdd-manual` are ignored; move manual checks into the scenario as `- **MANUAL**: ...`.

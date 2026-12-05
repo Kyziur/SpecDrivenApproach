@@ -1,18 +1,14 @@
 schema: spec-driven
-lifecycle:
-  actions:
-    sdd-check-context:
-      title: Use scoped SDD workflow
-      instructions: |
-        Follow .agents/skills/sdd/SKILL.md.
-    sdd-check-delivery:
-      title: Use SDD verification and archive workflow
-      instructions: |
-        Follow .agents/skills/sdd/SKILL.md; use its finish command instead of directly archiving.
-  triggers:
-    - on: change.apply.before
-      action: sdd-check-context
-      mode: auto
-    - on: change.archive.before
-      action: sdd-check-delivery
-      mode: auto
+rules:
+  proposal:
+    - 'State the business reason and who is affected. Name the business capabilities (processes or areas) that change.'
+    - 'Do not propose technical refactors here; code-only work needs no change.'
+  specs:
+    - 'A capability is a business process or area (e.g. lending, membership), never a module, class or ticket.'
+    - 'Write requirements as business rules and process outcomes in domain language, observable without reading code.'
+    - 'Headings carry permanent IDs: ### Requirement: [LOAN-BR-001] Loan limit (FR, BR or NFR) and #### Scenario: [LOAN-AC-001] At the limit.'
+    - 'Every scenario is an acceptance criterion with WHEN/THEN outcomes; a test named with its ID proves it.'
+    - 'Only when a person must verify it, add the line "- **MANUAL**: how to verify" to the scenario.'
+    - 'For MODIFIED copy the whole current requirement with all its scenarios, then edit. Get new IDs with node .sdd/sdd.ts next-id DOMAIN KIND.'
+  tasks:
+    - 'Include adding or updating acceptance tests named with the affected AC IDs.'

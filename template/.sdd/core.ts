@@ -6,15 +6,13 @@ import { dirname, join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { parse, stringify } from 'yaml';
-import { check, normalized, buildCatalog, checkNativeCatalog, visibleLines, references } from './requirements.ts';
-import { under } from './trace.ts';
-import type { Settings } from './trace.ts';
+import { check, normalized, buildCatalog, checkNativeCatalog } from './requirements.ts';
 import type { Catalog } from './requirements.ts';
 
 export const OPENSPEC_VERSION = '2.3.0';
 export const HERE = dirname(fileURLToPath(import.meta.url));
+export const RESULTS = '.sdd/results';
 export const read = (path: string) => readFileSync(path, 'utf8');
 export const json = (path: string) => JSON.parse(read(path));
 export const posix = (path: string) => path.replaceAll('\\', '/');
@@ -23,9 +21,17 @@ export const nameOf = (path: string) => path.split(/[\\/]/).at(-1)!;
 export const file = (path: string) => existsSync(path) && lstatSync(path).isFile();
 export const dir = (path: string) => existsSync(path) && lstatSync(path).isDirectory();
 
+export type Settings = {
+  version: 4;
+  base_branch: string;
+  test_command: string[];
+  test_timeout_minutes: number;
+  acceptance_paths: string[];
+};
+
 export function identifier(value: unknown): string {
   check(typeof value === 'string' && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value),
-    'Invalid flat kebab-case ID: ' + String(value));
+    'Invalid change/capability ID (use kebab-case): ' + String(value));
   return value;
 }
 
@@ -38,49 +44,29 @@ export function safePath(path: unknown, key = 'path'): string {
   return canonical;
 }
 
-function strings(value: unknown, key: string): string[] {
-  check(Array.isArray(value) && value.every(v => typeof v === 'string' && v.trim()),
-    key + ' must be a string array');
-  return value;
+/** Settings are small on purpose: how to run the acceptance tests, and where the main branch is. */
+export function parseSettings(text: string): Settings {
+  const data = JSON.parse(text);
+  check(data?.version === 4, 'Unsupported .sdd/settings.json version; run the installer update to migrate');
+  const command = data.test_command ?? [];
+  check(Array.isArray(command) && command.every((v: unknown) => typeof v === 'string' && v.trim()),
+    'test_command must be an argument array, e.g. ["npm", "run", "test:acceptance"]');
+  const timeout = data.test_timeout_minutes ?? 30;
+  check(Number.isInteger(timeout) && timeout >= 1 && timeout <= 240, 'test_timeout_minutes must be 1..240');
+  const paths = data.acceptance_paths ?? [];
+  check(Array.isArray(paths), 'acceptance_paths must be an array');
+  const base = data.base_branch ?? 'main';
+  check(typeof base === 'string' && base && !base.startsWith('-'), 'Invalid base_branch');
+  return {
+    version: 4, base_branch: base, test_command: command, test_timeout_minutes: timeout,
+    acceptance_paths: paths.map((p: unknown) => safePath(p, 'acceptance_paths')),
+  };
 }
 
 export function settings(root: string): Settings {
   const path = join(root, '.sdd/settings.json');
-  check(file(path), 'Missing .sdd/settings.json');
-  const data = json(path);
-  check(data?.version === 3, 'Unsupported settings version; migrate to v0.3 explicitly');
-  for (const key of ['source_paths', 'test_paths', 'product_paths']) {
-    data[key] = strings(data[key], key).map(p => safePath(p, key));
-    check(new Set(data[key]).size === data[key].length, 'Duplicate ' + key);
-  }
-  data.excluded_paths = strings(data.excluded_paths ?? [], 'excluded_paths').map(p => safePath(p, 'excluded_paths'));
-  for (const key of ['source_extensions', 'test_extensions']) {
-    data[key] = strings(data[key], key);
-    check(data[key].every((v: string) => /^\.[a-z0-9]+$/.test(v)), 'Invalid extension in ' + key);
-  }
-  data.test_command = strings(data.test_command, 'test_command');
-  data.test_reports = strings(data.test_reports, 'test_reports').map(p => safePath(p, 'test_reports'));
-  for (const path of data.test_reports) {
-    check(path.startsWith('.sdd/results/') && /\.(xml|trx)$/i.test(path),
-      'Reports must be XML/TRX files under .sdd/results/');
-  }
-  check(new Set(data.test_reports).size === data.test_reports.length, 'Duplicate test report paths');
-  check(Boolean(data.test_command.length) === Boolean(data.test_reports.length),
-    'Configure both test_command and test_reports, or neither');
-  check(!('manual' in data) && !('related' in data), 'Remove global manual/related settings; use change metadata and spec references');
-  return data as Settings;
-}
-
-export function scope(config: Settings): string[] {
-  return [...new Set([...config.source_paths, ...config.test_paths, ...config.product_paths])];
-}
-
-export function requireConfigured(config: Settings) {
-  check(scope(config).length > 0, 'Unconfigured product: set nonempty source_paths, test_paths or product_paths before activation');
-  check(scope(config).every(p => !under(p, ['.sdd', 'openspec'])), 'Product scope must not include SDD policy or specification storage');
-  check(config.source_paths.every(p => !under(p, config.test_paths)) &&
-    config.test_paths.every(p => !under(p, config.source_paths)),
-    'Source and test path scopes must not overlap');
+  check(file(path), 'Missing .sdd/settings.json; install SDD first');
+  return parseSettings(read(path));
 }
 
 export function list(base: string): string[] {
@@ -93,14 +79,11 @@ export function list(base: string): string[] {
 
 export function specFiles(base: string): Map<string, string> {
   const result = new Map<string, string>();
-  if (existsSync(base)) {
-    check(readdirSync(base, { withFileTypes: true }).every(item => item.isDirectory()), 'Unexpected file in spec root: ' + base);
-  }
   for (const folder of list(base)) {
     const capability = identifier(nameOf(folder));
-    check(readdirSync(folder, { withFileTypes: true }).every(item => item.name === 'spec.md' && item.isFile()), 'Unexpected file or nested capability: ' + folder);
     const path = join(folder, 'spec.md');
     check(file(path), 'Missing spec.md: ' + folder);
+    check(list(folder).length === 0, 'Nested capability directories are not supported: ' + folder);
     result.set(capability, path);
   }
   return result;
@@ -110,37 +93,45 @@ export const live = (root: string) => specFiles(join(root, 'openspec/specs'));
 export const changes = (root: string) => list(join(root, 'openspec/changes')).filter(p => nameOf(p) !== 'archive');
 export const archives = (root: string) => list(join(root, 'openspec/changes/archive'));
 export const deltas = (path: string) => specFiles(join(path, 'specs'));
+export const catalogOf = (root: string) => buildCatalog(live(root));
 
 export function changeDir(root: string, id: string): string {
   const path = join(root, 'openspec/changes', identifier(id));
-  check(id !== 'archive' && dir(path), 'Unknown active change: ' + id);
+  check(id !== 'archive' && dir(path), 'Unknown active change: ' + id + ' (see: sdd status)');
   return path;
 }
 
 export function configPath(root: string): string {
-  const yaml = join(root, 'openspec/config.yaml');
-  const yml = join(root, 'openspec/config.yml');
-  if (existsSync(yaml)) {
-    check(file(yaml), 'OpenSpec config must be regular file');
-    return yaml;
+  for (const name of ['config.yaml', 'config.yml']) {
+    const path = join(root, 'openspec', name);
+    if (existsSync(path)) {
+      check(file(path), 'OpenSpec config must be a regular file');
+      return path;
+    }
   }
-  check(file(yml), 'Missing openspec/config.yaml or config.yml');
-  return yml;
+  throw new Error('Missing openspec/config.yaml');
 }
 
-export function projectConfig(root: string): Record<string, unknown> {
+export function projectConfig(root: string) {
   const result = parse(read(configPath(root)));
   check(result && typeof result === 'object' && !Array.isArray(result), 'OpenSpec config must be a mapping');
-  check(!result.schema || result.schema === 'spec-driven', 'Only native spec-driven schema is supported');
-  check(!result.store && !result.references?.length, 'External OpenSpec stores/references require a separate reviewed adapter');
-  check(!existsSync(join(root, 'openspec/schemas')), 'Custom local schemas are not supported by this policy');
+  check(!result.schema || result.schema === 'spec-driven', 'Only the native spec-driven schema is supported');
+  check(!existsSync(join(root, 'openspec/schemas')), 'Custom local OpenSpec schemas are not supported');
   return result;
 }
 
+export function copyConfig(from: string, to: string) {
+  projectConfig(from);
+  const source = configPath(from);
+  mkdirSync(join(to, 'openspec'), { recursive: true });
+  copyFileSync(source, join(to, 'openspec', nameOf(source)));
+}
+
 export function metadata(path: string): Record<string, unknown> {
-  const result = parse(read(join(path, '.openspec.yaml')));
-  check(result && typeof result === 'object' && !Array.isArray(result), 'Missing or invalid change metadata');
-  check(!result.schema || result.schema === 'spec-driven', 'Only native spec-driven schema is supported');
+  const meta = join(path, '.openspec.yaml');
+  check(file(meta), 'Missing change metadata: ' + meta);
+  const result = parse(read(meta));
+  check(result && typeof result === 'object' && !Array.isArray(result), 'Invalid change metadata: ' + meta);
   return result;
 }
 
@@ -148,15 +139,19 @@ export function saveMetadata(path: string, data: Record<string, unknown>) {
   writeFileSync(join(path, '.openspec.yaml'), stringify(data), 'utf8');
 }
 
-function runBuffer(command: string, args: string[], cwd: string, input?: Buffer): Buffer {
+type Run = { status: number | null; stdout: Buffer; stderr: Buffer };
+function spawn(command: string, args: string[], cwd: string): Run {
   const env = { ...process.env, NO_COLOR: '1', GIT_OPTIONAL_LOCKS: '0' };
-  const result = spawnSync(command, args, {
-    cwd, input, timeout: 180_000, maxBuffer: 128 * 1024 * 1024, env, windowsHide: true,
-  });
+  const result = spawnSync(command, args, { cwd, timeout: 180_000, maxBuffer: 128 * 1024 * 1024, env, windowsHide: true });
   if (result.error) throw result.error;
+  return result;
+}
+
+function runBuffer(command: string, args: string[], cwd: string): Buffer {
+  const result = spawn(command, args, cwd);
   check(result.status === 0,
     command + ' ' + args.slice(0, 5).join(' ') + ' failed (' + result.status + '): ' +
-    (result.stderr.length ? result.stderr : result.stdout).toString('utf8').trim().slice(0, 6000));
+    (result.stderr.length ? result.stderr : result.stdout).toString('utf8').trim().slice(0, 4000));
   return result.stdout;
 }
 
@@ -164,64 +159,67 @@ export function git(root: string, ...args: string[]): string {
   return runBuffer('git', args, root).toString('utf8');
 }
 
+/** git grep exits with 1 when nothing matches; that is an empty result, not an error. */
+export function gitGrep(root: string, args: string[]): string {
+  const result = spawn('git', ['grep', ...args], root);
+  if (result.status === 1) return '';
+  check(result.status === 0, 'git grep failed: ' + result.stderr.toString('utf8').trim().slice(0, 2000));
+  return result.stdout.toString('utf8');
+}
+
 export function resolveCommit(root: string, ref: string): string {
   check(ref && !ref.startsWith('-'), 'Invalid Git revision');
-  const sha = git(root, 'rev-parse', '--verify', ref + '^{commit}').trim();
-  check(/^[0-9a-f]{40,64}$/.test(sha), 'Invalid Git commit result');
-  return sha;
+  return git(root, 'rev-parse', '--verify', ref + '^{commit}').trim();
+}
+
+export function tryCommit(root: string, ref: string): string | undefined {
+  try { return resolveCommit(root, ref); } catch { return undefined; }
+}
+
+/** The branch a change is delivered into: explicit ref, configured base branch, its remote, then HEAD. */
+export function baseCommit(root: string, ref?: string): string {
+  if (ref) return resolveCommit(root, ref);
+  const name = settings(root).base_branch;
+  const found = tryCommit(root, 'origin/' + name) ?? tryCommit(root, name);
+  return found ? git(root, 'merge-base', found, 'HEAD').trim() : resolveCommit(root, 'HEAD');
 }
 
 export function requireFullHistory(root: string) {
   check(git(root, 'rev-parse', '--is-shallow-repository').trim() === 'false',
-    'Incomplete Git history; fetch --unshallow before checking stable IDs');
+    'Shallow Git history; fetch full history (actions/checkout fetch-depth: 0)');
 }
 
 export function rootCheck(root: string) {
-  check(git(root, 'rev-parse', '--is-inside-work-tree').trim() === 'true' &&
-    git(root, 'rev-parse', '--show-prefix').trim() === '',
-    'Run from the product Git repository root');
+  check(git(root, 'rev-parse', '--show-prefix').trim() === '', 'Run from the product Git repository root');
 }
 
-export function workingPaths(root: string): string[] {
-  return [...new Set(git(root, 'ls-files', '-c', '-o', '--exclude-standard', '-z').split('\0').filter(Boolean))].sort();
-}
-
-export function dirty(root: string): boolean {
-  return Boolean(git(root, 'status', '--porcelain', '--untracked-files=normal').trim());
-}
-
-export function diffPaths(root: string, base: string, head = 'HEAD'): string[] {
+export function diffPaths(root: string, base: string, head: string): string[] {
   return git(root, 'diff', '--name-only', '--no-renames', '-z', base, head).split('\0').filter(Boolean);
 }
 
-type GitEntry = { mode: string; type: string; sha: string; path: string };
-export function treeEntries(root: string, revision: string, prefix?: string): GitEntry[] {
-  const args = ['ls-tree', '-r', '-z', '--full-tree', resolveCommit(root, revision)];
+export function treePaths(root: string, revision: string, prefix?: string): string[] {
+  const args = ['ls-tree', '-r', '-z', '--name-only', '--full-tree', revision];
   if (prefix) args.push('--', prefix);
-  return git(root, ...args).split('\0').filter(Boolean).map(line => {
-    const match = line.match(/^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/);
-    check(match, 'Malformed Git tree entry');
-    return { mode: match[1], type: match[2], sha: match[3], path: match[4] };
-  });
+  return git(root, ...args).split('\0').filter(Boolean);
 }
 
-/** Extract exact Git blobs as data. No PR checkout filters, symlinks, submodules, code, or config execution. */
+/** Extract exact Git blobs as data: no checkout filters, hooks, symlinks or submodules. */
 export function extractTree(root: string, revision: string, target: string, include: (path: string) => boolean) {
-  const entries = treeEntries(root, revision).filter(e => include(e.path));
-  for (const entry of entries) {
-    safePath(entry.path);
-    check(entry.type === 'blob' && ['100644', '100755'].includes(entry.mode), 'Nonregular tracked input: ' + entry.path);
-  }
-  for (const entry of entries) {
-    const full = join(target, entry.path);
+  const lines = git(root, 'ls-tree', '-r', '-z', '--full-tree', revision).split('\0').filter(Boolean);
+  for (const line of lines) {
+    const match = line.match(/^(\d+) (\w+) ([0-9a-f]+)\t([\s\S]+)$/);
+    check(match, 'Malformed Git tree entry');
+    const [, mode, type, sha, path] = match;
+    if (!include(path)) continue;
+    safePath(path);
+    check(type === 'blob' && (mode === '100644' || mode === '100755'), 'Unsupported tracked entry: ' + path);
+    const full = join(target, path);
     mkdirSync(dirname(full), { recursive: true });
     const fd = openSync(full, 'w');
     try {
-      const result = spawnSync('git', ['cat-file', 'blob', entry.sha], {
-        cwd: root, stdio: ['ignore', fd, 'pipe'], timeout: 180_000, windowsHide: true,
-      });
+      const result = spawnSync('git', ['cat-file', 'blob', sha], { cwd: root, stdio: ['ignore', fd, 'pipe'], windowsHide: true });
       if (result.error) throw result.error;
-      check(result.status === 0, 'Unable to extract Git blob: ' + entry.path);
+      check(result.status === 0, 'Unable to extract Git blob: ' + path);
     } finally {
       closeSync(fd);
     }
@@ -234,29 +232,35 @@ export function temp<T>(prefix: string, fn: (path: string) => T): T {
   finally { rmSync(root, { recursive: true, force: true }); }
 }
 
-export function native(root: string, ...args: string[]): string {
-  let cursor = HERE;
-  while (true) {
+function openspecBin(): string {
+  for (let cursor = HERE; ; cursor = dirname(cursor)) {
     const pkg = join(cursor, 'node_modules/@fission-ai/openspec/package.json');
     if (file(pkg)) {
       const data = json(pkg);
       check(data.version === OPENSPEC_VERSION, 'Expected OpenSpec ' + OPENSPEC_VERSION + '; found ' + data.version);
       const bin = typeof data.bin === 'string' ? data.bin : data.bin?.openspec;
       check(typeof bin === 'string', 'OpenSpec package does not expose a CLI');
-      return runBuffer(process.execPath, [join(dirname(pkg), bin), ...args], root).toString('utf8');
+      return join(dirname(pkg), bin);
     }
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
+    if (dirname(cursor) === cursor) break;
   }
-  throw new Error('Install pinned OpenSpec with npm ci --prefix .sdd (or npm ci in distribution)');
+  throw new Error('Install the pinned OpenSpec: npm ci --prefix .sdd');
+}
+
+export function native(root: string, ...args: string[]): string {
+  return runBuffer(process.execPath, [openspecBin(), ...args], root).toString('utf8');
+}
+
+/** Pass-through for agents: native output, no wrapping. */
+export function nativeRaw(root: string, args: string[]): Run {
+  return spawn(process.execPath, [openspecBin(), ...args], root);
 }
 
 export function nativeJson(root: string, ...args: string[]): any {
   return JSON.parse(native(root, ...args, '--json'));
 }
 
-export type NativeArtifact = { id: string; status: string; missingDeps?: string[] };
+export type NativeArtifact = { id: string; status: string };
 export function nativeStatus(root: string, id: string): { isComplete: boolean; artifacts: NativeArtifact[] } {
   const data = nativeJson(root, 'status', '--change', id);
   check(typeof data.isComplete === 'boolean' && Array.isArray(data.artifacts), 'Unexpected OpenSpec status response');
@@ -266,26 +270,18 @@ export function nativeStatus(root: string, id: string): { isComplete: boolean; a
 export function nativeProgress(root: string, id: string): { total: number; complete: number; remaining: number } {
   const data = nativeJson(root, 'instructions', 'apply', '--change', id);
   const progress = data.progress;
-  check(data.taskTrackingConfigured === true && !data.unavailableTrackingFiles?.length &&
-    progress && Number.isInteger(progress.total) && Number.isInteger(progress.complete) &&
-    Number.isInteger(progress.remaining) && progress.total === progress.complete + progress.remaining,
-    'Native OpenSpec task tracking is missing or invalid');
+  check(data.taskTrackingConfigured === true && progress && Number.isInteger(progress.total) &&
+    Number.isInteger(progress.complete) && progress.total === progress.complete + progress.remaining,
+    'Native OpenSpec task tracking is missing or invalid for ' + id);
   return progress;
 }
 
-export function validatedCatalog(root: string): Catalog {
-  const specs = live(root);
-  const catalog = buildCatalog(specs);
-  for (const entry of catalog.values()) {
-    for (const id of references(entry.body)) check(catalog.has(id), 'Stale specification reference: ' + entry.id + ' -> ' + id);
-  }
-  if (specs.size) {
-    native(root, 'validate', '--specs', '--strict');
-    for (const capability of specs.keys()) {
-      checkNativeCatalog(catalog, capability, nativeJson(root, 'show', capability, '--type', 'spec'));
-    }
-  }
-  return catalog;
+/** Strict native validation plus parser parity, limited to the capabilities that actually changed. */
+export function validateNative(root: string, catalog: Catalog, capabilities: Iterable<string>) {
+  const selected = [...new Set(capabilities)].filter(cap => live(root).has(cap));
+  if (!selected.length) return;
+  native(root, 'validate', '--specs', '--strict');
+  for (const cap of selected) checkNativeCatalog(catalog, cap, nativeJson(root, 'show', cap, '--type', 'spec'));
 }
 
 export type Snapshot = Map<string, string>;
@@ -310,50 +306,9 @@ export function commitSpecs(root: string, revision: string): Snapshot {
   });
 }
 
-export function copyConfig(from: string, to: string) {
-  projectConfig(from);
-  const source = configPath(from);
-  mkdirSync(join(to, 'openspec'), { recursive: true });
-  copyFileSync(source, join(to, 'openspec', nameOf(source)));
-}
-
-export function digestTree(root: string): string {
-  const hash = createHash('sha256');
-  function visit(path: string) {
-    for (const entry of readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const full = join(path, entry.name);
-      check(!entry.isSymbolicLink(), 'Symlink in change: ' + full);
-      if (entry.isDirectory()) visit(full);
-      else {
-        check(entry.isFile(), 'Nonregular change input: ' + full);
-        hash.update(rel(root, full) + '\0');
-        const bytes = readFileSync(full);
-        hash.update(String(bytes.length) + '\0').update(bytes);
-      }
-    }
-  }
-  visit(root);
-  return hash.digest('hex');
-}
-
-/** Apply only explicitly declared Purpose metadata, never edit normative requirements here. */
-export function applyPurpose(root: string, value: unknown) {
-  if (value === undefined) return;
-  check(value && typeof value === 'object' && !Array.isArray(value), 'x-sdd-purpose must map capability IDs to descriptions');
-  for (const [cap, text] of Object.entries(value)) {
-    identifier(cap);
-    check(typeof text === 'string' && text.trim().length >= 10 &&
-      !text.split(/\r?\n/).some(line => /^\s*#/.test(line) || /^\s*[\x60~]{3}/.test(line)),
-      'Purpose must be plain prose for ' + cap);
-    const path = join(root, 'openspec/specs', cap, 'spec.md');
-    check(file(path), 'Purpose target missing: ' + cap);
-    const source = normalized(read(path));
-    const lines = source.split('\n');
-    const headings = visibleLines(source);
-    const start = headings.find(x => /^##\s+Purpose(?:\s+#+)?\s*$/i.test(x.text));
-    check(start, 'No Purpose section in ' + cap);
-    const end = headings.find(x => x.index > start.index && /^#{1,2}\s+/.test(x.text))?.index ?? lines.length;
-    const updated = [...lines.slice(0, start.index + 1), '', text.trim(), '', ...lines.slice(end)].join('\n');
-    writeFileSync(path, updated, 'utf8');
-  }
+export function snapshotCatalog(specs: Snapshot): Catalog {
+  return temp('sdd-catalog-', root => {
+    fromSnapshot(root, specs);
+    return catalogOf(root);
+  });
 }

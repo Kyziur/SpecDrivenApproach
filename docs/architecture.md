@@ -1,48 +1,48 @@
 # Architecture and decisions
 
+## Principle: the business is the contract, code is replaceable
+
+Agents make code cheap to rewrite. What must survive every rewrite is what the business requires and the proof that the product meets it. v0.4 therefore traces **requirement → acceptance criterion → executed test**, and nothing below that line.
+
+| Layer | Owner | Durable? |
+| --- | --- | --- |
+| Business capabilities, rules, acceptance criteria | `openspec/specs` (OpenSpec) | Yes, changed only through reviewed changes |
+| Proof that criteria hold | Acceptance tests named with AC IDs, results as JUnit/TRX | Yes, may not silently disappear |
+| Implementation and architecture | Product code | No, free to change |
+
+Earlier versions mapped requirements to source files (`sdd:implements` markers, path scopes, implementation ratchets). That blocked exactly the work agents are good at: a rewrite lost every marker. v0.4 removes it.
+
 ## Responsibilities
 
-| Owner | Responsibility |
+| Component | Responsibility |
 | --- | --- |
-| OpenSpec 2.3.0 | Living specs, delta semantics, artifact graph, task progress, native validation and archive |
-| SDD TypeScript CLI | Stable IDs, context retrieval, Git baseline binding, traceability ratchet and replay |
-| Product test runner | Actual behavior verification and fresh JUnit/TRX reports |
-| Review and protected CI | Decision approval, assertion quality, trusted structural status and product evidence |
+| OpenSpec 2.3.0 (public CLI only) | Change artifacts, delta merge, archive, strict validation, task progress |
+| `.sdd/requirements.ts` | Strict heading parser, IDs, `MANUAL` marker, normative comparison |
+| `.sdd/evidence.ts` | Run the test command once, parse JUnit/TRX, one verdict per criterion |
+| `.sdd/history.ts` | Retired IDs from archives and Git history, next free ID, rewritten-requirement conflicts |
+| `.sdd/lifecycle.ts` | `check`, `finish`, `new`, `rebase`, `status`, `ci` |
+| `.sdd/sdd.ts` | CLI, `find`, `show`, `validate` |
 
-Use the pinned public OpenSpec CLI; no private imports and no second normative merger. Node is already required by OpenSpec; TypeScript runs with native erasable syntax, without a Python runtime. Dependencies and both lockfiles are pinned. The only added direct dependencies are YAML (already used by OpenSpec) and a small streaming XML parser for runner reports.
+## Decisions
 
-## Context: progressive disclosure
+**Tests name criteria, reports prove them.** Static scanning only decides which criteria are *required* (any criterion named in base or head test files); only a passing result in a fresh report proves it. Required criteria that are missing, skipped or failing fail the check. Criteria nobody tested are reported, not failed, so legacy products can adopt incrementally; `check --all` gives the strict view used for rewrites.
 
-Catalog extracts a bounded Purpose summary. Search ranks requirement and AC metadata; show retrieves one family/AC. Trace identifies owning code/test candidates. Related follows explicit ID references in living specs. Context derives changed capabilities from delta paths, proposal references and optional extra read hints. No global related map, persistent duplicate index, embedding store or archive search by default.
+**A changed criterion needs a changed test.** When a delta changes a scenario's wording, an old test with the same ID would still pass while proving the old rule. At least one file naming that criterion must change in the same change. This is a cheap, deterministic signal, not proof of assertion quality.
 
-The CLI may scan local specs/source files; scanned bytes are not model input. Bounded outputs include total/truncated flags. A weak lexical result is not proof no requirement exists. Expand when evidence requires it, and read full relevant contracts when interactions matter. One authoritative skill is reached through minimal harness adapters. Lifecycle actions point to the skill and remain advisory. Actual harness execution is not proven.
+**Manual verification belongs to the business text.** `- **MANUAL**: procedure` inside the scenario. It cannot be added by tooling metadata that bypasses spec review.
 
-## Identity and native parser parity
+**Two workflows only.** Code-only work needs no artifacts at all; the business contract is protected by the acceptance tests. Business changes use native OpenSpec changes. The earlier `SDD-Skip` declaration, path classification and policy/product separation are gone: they were declarations an agent could make and a reviewer could not see.
 
-Use FR/BR/NFR and AC IDs in canonical headings, globally unique and permanent. Require a strict heading subset and reject noncanonical headings instead of silently omitting them. During verification compare each parsed requirement/scenario with OpenSpec's public show JSON, so the two catalogs cannot silently disagree. Use the same fence-aware heading recognition for history; pickaxe selects commits but real snapshots are inspected. Shallow history is rejected. Native OpenSpec matches full headings, so preserve scenario names when modifying and use native rename/retirement semantics. OpenSpec deterministic archive merge is in maintenance mode (upstream issue #2033); test compatibility before upgrading. Track upstream stable-ID proposal #2167; do not assume future format compatibility.
+**Normative comparison.** Living specs may change only by archiving a change; the CI replays base + archived change with native OpenSpec and compares requirements and scenarios. Purpose text and other prose may be edited directly, which removes the custom `x-sdd-purpose` extension.
 
-The baseline binding is a native extension in .openspec.yaml: x-sdd-id and x-sdd-base. On replay compare touched requirement bodies (including scenarios) against their originally bound baseline. Same-ID concurrent changes are conflicts even if the native merger would accept them. Lost IDs must correspond to explicit native REMOVED operations; native MODIFIED refuses dropped scenarios. A requirement move must preserve its IDs and ACs. A split can explicitly retire the original parent and distribute its existing AC IDs among newly added requirements; retaining the original parent while dropping a scenario remains constrained by native MODIFIED semantics; deliberate retirement uses native rules. This conservative policy may require human reconciliation rather than silently dropping a contract.
+**Proposals can be merged.** A pull request that only adds or edits a change folder is a proposal and passes after strict native validation. Several active changes may exist; `check CHANGE` and `finish CHANGE` name the one being delivered. One archived change per pull request keeps replay order unambiguous.
 
-Native OpenSpec ignores a delta Purpose for an existing capability. x-sdd-purpose is an explicit, narrow replayable extension for Purpose metadata only, not a second requirement merger. Validate the entire resulting spec and compare all content with replay.
+**Concurrent changes.** `new` records the base commit (`x-sdd-base`, a native metadata extension). If a requirement the change rewrites was changed on the base branch since, `check`, `finish` and `ci` fail and `rebase CHANGE` lists those requirements and re-anchors the change, reopening it if it was already archived on the branch. Native OpenSpec additionally refuses a MODIFIED requirement that drops scenarios.
 
-## Traceability and evidence
+**One CI job, base-owned.** The job checks out the base branch's `.sdd` tool and settings next to the pull request and runs `ci`. It needs no write token, no `pull_request_target`, and runs tests once. A pull request can still edit workflow files, so protect `.github/workflows/` with CODEOWNERS or an organization ruleset; this is stated rather than hidden.
 
-Source comments and optional commentless-file links are navigation. NFRs do not need artificial single-file markers. Test names or supported metadata carry AC IDs; source scanning identifies candidates, not execution. Fresh JUnit/TRX results distinguish linked, executed, passed and skipped tests; missing required passes and reported failures block verification. Manual-only exceptions live in the change metadata (reason, procedure, actor, date, result), must refer to an affected AC and require human review. They are declarations, not automated proof.
+**Cost.** Native OpenSpec runs only where specs change: code-only pull requests parse specs in-process and run no OpenSpec commands. Parser/OpenSpec parity is checked for the capabilities a change touches. The test suite runs once per `check`, `finish` and `ci`.
 
-Incremental ratchet: affected/new requirements require implementation navigation (except NFR); no regression for previously mapped implementation. Previously passing ACs are also discovered by running the base test command in a temporary detached worktree. Affected/new and previously mapped ACs must have actual passed reports unless change-bound manual review is declared. Legacy unrelated gaps do not block unrelated work. The initial baseline must have valid unique IDs and no malformed/stale references. The ratchet is per ID, not percentage.
+## Limits
 
-## Lifecycle
-
-Status reads native artifact status and native apply progress; it does not replay. After archive it checks Git state and directs commit/gate. No mutable status file. A draft proposal contains only one active change directory and is reviewable without being mergeable. A direct neutral change has a specific reviewed SDD-Skip commit trailer; the tool cannot prove semantic neutrality. Meaningful technical changes use native skip_specs (native design may be brief). Full changes use deltas. One delivery per PR/branch; parallel branches are supported with current-base checks.
-
-Verify operates on the working tree: native strict validation, native progress (including ordered/nested tasks), temporary native archive, continuity/conflict checks, prospective traceability, actual test command and fresh reports. Check that the input fingerprint and change artifacts have not changed during verification. Finish repeats verification, archives natively, identifies the actual newly created directory, checks artifact digest and exact expected canonical snapshot. If interrupted after archive, review the Git diff and complete commit/gate.
-
-Gate operates on exact committed Git blobs of the base and head. No checkout filters, ignored local files or PR code participate. It uses base-owned policy and config, rejects mixed policy/product edits, requires an up-to-date base, replays the archived delta in an isolated temp directory and checks exact canonical equality plus traceability ratchet. The separate evidence job runs product tests on the clean head. An authorized policy PR may update the rules only after independent review. Historical archives are immutable.
-
-Reconcile previews a replay on the updated base and optionally applies only the expected canonicals on a clean committed branch. Same-ID conflicts are never overwritten silently: use reconcile --base REF --reopen (preview) and --reopen --apply on the clean feature branch, resolve delta/tasks against the restored current baseline, explicitly rebind, then verify and archive again. Review the resulting diff. No automatic rollback of unrelated working files.
-
-## Trust boundaries and limitations
-
-See adoption guide for activation, required statuses and protection. Trusted structure checks run on the base, treating proposed files only as data; product code runs in a separate unprivileged PR job. No claim that a required status name alone is tamper-proof against arbitrary malicious writers. Protect policy/workflows and status provenance; for stronger threat models use a centrally enforced workflow or dedicated App. The validator cannot prove semantic neutrality, human approval, test adequacy or honest test code. Product CI and independent review remain essential.
-
-Local status is inexpensive relative to replay. Native parity and exact tree materialization cost time; Git blob extraction writes directly to disk per file; Git metadata commands retain bounded output. Measure performance on real larger products before adding a persistent index. See [evaluation](evaluation.md). No token savings or harness behavior have been measured.
+No tool here proves that assertions are adequate, that behavior outside the specification is unchanged, that a human performed a manual check, or how an agent behaves in a given harness. Lexical `find` can miss synonyms. Measure with the [evaluation protocol](evaluation.md) before claiming context or token savings.

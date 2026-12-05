@@ -11,12 +11,15 @@ export type Entry = {
   end: number;
   body: string;
   parent?: string;
+  /** Business-approved manual verification procedure (scenario line `- **MANUAL**: ...`). */
+  manual?: string;
 };
 export type Catalog = Map<string, Entry>;
 
 const ID = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-(FR|BR|NFR|AC)-[0-9]{3,}$/;
 const REQUIREMENT = /^### Requirement: \[([^\]]+)\] (.+)$/;
 const SCENARIO = /^#### Scenario: \[([^\]]+)\] (.+)$/;
+const MANUAL = /^\s*[-*]\s+\*\*MANUAL:?\*\*:?\s*(\S.*)$/m;
 
 export function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
@@ -127,6 +130,8 @@ export function parseSpec(path: string, capability: string, source = readFileSyn
     entry.body = lines.slice(entry.line - 1, entry.end).join('\n').trimEnd();
     if (entry.kind === 'AC') {
       check(entry.body.split('\n').slice(1).join('\n').trim(), entry.id + ': empty scenario');
+      const manual = entry.body.match(MANUAL);
+      if (manual) entry.manual = manual[1].trim();
     } else {
       check(entries.some(e => e.parent === entry.id), entry.id + ': no acceptance criteria');
     }
@@ -161,6 +166,17 @@ export function checkContinuity(
     check(explicitlyRemoved.has(entry.id) || (entry.parent && explicitlyRemoved.has(entry.parent) && !after.has(entry.parent)),
       'Unacknowledged removal of stable ID: ' + entry.id);
   }
+}
+
+/** Normative equality: the same requirements and scenarios, ignoring Purpose and other prose. */
+export function sameRequirements(a: Catalog, b: Catalog): string[] {
+  const differences: string[] = [];
+  for (const id of new Set([...a.keys(), ...b.keys()])) {
+    const x = a.get(id);
+    const y = b.get(id);
+    if (!x || !y || x.body !== y.body || x.capability !== y.capability || x.parent !== y.parent) differences.push(id);
+  }
+  return differences.sort();
 }
 
 export function lookup(catalog: Catalog, id: string): Entry {
