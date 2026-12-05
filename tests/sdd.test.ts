@@ -519,9 +519,54 @@ test('example tables flow from the specification into tests; a data-only change 
   writeFileSync(f.src, read(f.src).replace('days * 0.5', 'days * 1'));
   const doubled = checkCommand(f.root, raise).result;
   assert.equal(doubled.result, 'pass', JSON.stringify(doubled));
-  assert.equal(doubled.reviewHints, undefined, 'tests read the new values from the table');
+  assert.match(JSON.stringify(doubled.reviewHints), /LOAN-AC-003: examples changed/);
+  assert.match(doubled.reviewHints!.items[0], /0\.50.*1\.00/);
   assert.throws(() => examplesCommand(f.root, 'missing-change'), /Unknown active change/);
+  writeFileSync(join(path, 'design.md'), '## Decision\n\nRead the new late fee from the specification.\n');
+  finish(f.root, raise, true);
+  f.commit('raise late fee');
+  assert.match(JSON.stringify(ci(f.root, 'main').reviewHints), /LOAN-AC-003: examples changed/);
   const broken = join(f.root, 'openspec/specs/loan-fees/spec.md');
-  writeFileSync(broken, read(broken).replace('| 3 | 1.50 |', '| 3 |'));
+  writeFileSync(broken, read(broken).replace('| 3 | 3.00 |', '| 3 |'));
   assert.throws(() => catalogOf(f.root), /examples row 2 has 1 cells, expected 2/);
+});
+
+test('delivery ignores a passing external report left by the preceding commit', () => {
+  const f = fixture({ testCommand: [] });
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  mkdirSync(join(f.root, '.sdd/results'), { recursive: true });
+  execFileSync(process.execPath, TEST_COMMAND.slice(1), { cwd: f.root, env });
+  assert.match(read(join(f.root, '.sdd/results/junit.xml')), /LOAN-AC-001/);
+  writeFileSync(f.src, read(f.src).replace('MAX_LOANS = 3', 'MAX_LOANS = 0'));
+  f.commit('break borrowing after last successful run');
+  assert.equal(checkCommand(f.root).result.acceptance.passed, 0);
+  assert.throws(() => ci(f.root, 'main'), /required acceptance criteria not passing|Not passing/);
+});
+
+test('frozen acceptance protects the unchanged sibling of an edited scenario', () => {
+  const f = fixture({ settings: { frozen_acceptance: true } });
+  f.restoreChange();
+  const original = read(f.spec).split('## Requirements')[1];
+  writeFileSync(join(f.change, 'specs/loan-policy/spec.md'), '## MODIFIED Requirements\n' +
+    original.replace('the request is rejected', 'the request is rejected with a reason'));
+  f.tick();
+  finish(f.root, 'raise-loan-limit', true);
+  writeFileSync(f.tests, read(f.tests).replace('assert.equal(canBorrow(2), true)', 'assert.ok(true)'));
+  assert.match(JSON.stringify(checkCommand(f.root).result.problems), /LOAN-AC-002/);
+  f.commit('edit first scenario and weaken the second scenario test');
+  assert.throws(() => ci(f.root, 'main'), /LOAN-AC-002: test edited or removed/);
+});
+
+test('fenced manual markers and example rows are documentation', () => {
+  const f = fixture({ settings: { require_all_criteria: true }, prepare: root => legacyRule(root) });
+  writeFileSync(f.spec, read(f.spec).replace('the loan is refused', [
+    'the loan is refused', '', '~~~markdown', '- **MANUAL**: example procedure',
+    '| example | value |', '| --- | --- |', '| a | b |', '~~~',
+  ].join('\n')));
+  const entry = catalogOf(f.root).get('LOAN-AC-003')!;
+  assert.match(entry.body, /example procedure/);
+  assert.equal(entry.manual, undefined);
+  assert.equal(entry.examples, undefined);
+  assert.deepEqual(ids(checkCommand(f.root).result.failing), ['LOAN-AC-003']);
 });

@@ -25,7 +25,7 @@ The installer adds `.sdd/` (CLI, pinned OpenSpec, settings), the skill in `.agen
 ```
 
 - `test_command` is an argument array (no shell). It must leave JUnit XML or TRX files under `.sdd/results/`. Examples: Node `node --test --test-reporter=junit --test-reporter-destination=.sdd/results/junit.xml tests/`; Playwright `npx playwright test --reporter=junit` with `PLAYWRIGHT_JUNIT_OUTPUT_NAME=.sdd/results/e2e.xml` set in a script; .NET `dotnet test --logger trx --results-directory .sdd/results`; pytest `pytest --junitxml=.sdd/results/junit.xml`. Wrap setup (dependencies, starting the app for e2e) in a script and call the script.
-- Leave `test_command` empty if another CI step produces the reports; `check` then reads whatever is in `.sdd/results/`.
+- Configure `test_command` to run the acceptance suite when evidence is required. With an empty command, existing reports are ignored and required automated criteria fail.
 - `acceptance_paths` limits where test names are searched for AC IDs. Empty means the whole repository except `openspec/`, `.sdd/` and Markdown.
 - `frozen_acceptance: true` fails a check when the test of a rule that did not change is edited or removed (default: shown to the reviewer).
 - `require_all_criteria: true` makes every non-manual criterion required in `check` and CI. Use it once the specification is fully covered: then the code can be deleted and rebuilt from the specification and its acceptance tests alone.

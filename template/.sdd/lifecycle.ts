@@ -166,6 +166,27 @@ function unchangedTests(root: string, config: Settings, before: Catalog, after: 
   });
 }
 
+/** Show a bounded sample of changed example rows, including late changes in a large table. */
+function exampleHints(before: Catalog, after: Catalog): string[] {
+  const hints: string[] = [];
+  for (const entry of after.values()) {
+    const prior = before.get(entry.id);
+    if (!prior || (!prior.examples && !entry.examples)) continue;
+    const oldRows = prior.examples ?? [];
+    const newRows = entry.examples ?? [];
+    const edits: string[] = [];
+    for (let i = 0; i < Math.max(oldRows.length, newRows.length); i++) {
+      const oldRow = JSON.stringify(oldRows[i]);
+      const newRow = JSON.stringify(newRows[i]);
+      if (oldRow === newRow) continue;
+      edits.push('row ' + (i + 1) + ': ' + (oldRow ?? '(absent)').slice(0, 200) + ' → ' + (newRow ?? '(absent)').slice(0, 200));
+      if (edits.length === 3) break;
+    }
+    if (edits.length) hints.push(entry.id + ': examples changed; verify that its tests use the current values. ' + edits.join('; '));
+  }
+  return hints;
+}
+
 /**
  * Criteria whose rule did not change but whose test block was edited or removed: the proof of an
  * unchanged business rule moved. Blocks are read in the base version, from a line naming the criterion
@@ -237,7 +258,7 @@ function acceptance(root: string, config: Settings, catalog: Catalog, options: E
   const required = criteria.filter(e => !e.manual && (all || options.changed.has(e.id) || options.referenced.has(e.id)));
   writeExamples(root, catalog);
   const run = runTests(root, config);
-  const available = hasReports(root);
+  const available = run.ran && hasReports(root);
   const results: TestResult[] = available ? readReports(root) : [];
   const evaluation = evaluate(results, catalog, options.pending);
   const failing = required.filter(e => evaluation.verdicts.get(e.id) !== 'passed').map(e => item(e, catalog, evaluation.verdicts.get(e.id)!));
@@ -245,7 +266,8 @@ function acceptance(root: string, config: Settings, catalog: Catalog, options: E
   const manual = criteria.filter(e => e.manual && options.changed.has(e.id)).map(e => item(e, catalog, 'manual'));
   const errors = [
     ...(run.problem ? [run.problem] : []),
-    ...(!available && (run.ran || required.length) ? ['No JUnit/TRX reports in ' + RESULTS + '/; configure test_command to write them there'] : []),
+    ...(!run.ran && required.length ? ['Configure test_command to produce fresh evidence for required criteria'] : []),
+    ...(run.ran && !available ? ['No JUnit/TRX reports in ' + RESULTS + '/; configure test_command to write them there'] : []),
     ...(failing.length ? [failing.length + ' required acceptance criteria not passing'] : []),
     ...(evaluation.failedTests.length ? [evaluation.failedTests.length + ' failing tests'] : []),
     ...evaluation.unknown.map(id => 'Test names unknown or retired acceptance criterion ' + id),
@@ -290,6 +312,7 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
     catalog = p.after;
     changed = changedIds(p.before, p.after);
     errors.push(...integrity(root, 'HEAD', root, source, p));
+    hints.push(...exampleHints(p.before, p.after));
     hints.push(...unchangedTests(root, config, p.before, p.after, base)
       .map(ac => ac + ' wording changed but no test block naming it changed: make sure its test asserts the new rule'));
   }
@@ -481,6 +504,7 @@ export function ci(root: string, baseRef: string, reportOnly = false) {
         errors.push(...integrity(root, base, baseRoot, source, p));
       }
       changed = changedIds(baseCatalog, headCatalog);
+      hints.push(...exampleHints(baseCatalog, headCatalog));
       hints.push(...unchangedTests(root, config, baseCatalog, headCatalog, base, head)
         .map(ac => ac + ' wording changed but no test block naming it changed: confirm its test asserts the new rule'));
     } else {

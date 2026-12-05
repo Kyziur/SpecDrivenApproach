@@ -11,6 +11,8 @@ export type Entry = {
   end: number;
   body: string;
   parent?: string;
+  /** Requirement heading and prose before its first scenario. */
+  ruleText?: string;
   /** Business-approved manual verification procedure (scenario line `- **MANUAL**: ...`). */
   manual?: string;
   /** Rows of the scenario's examples table, keyed by column header. Tests read them from .sdd/examples.json. */
@@ -112,6 +114,7 @@ export function parseSpec(path: string, capability: string, source = readFileSyn
     if (isScenario) {
       closeScenario(index);
       check(parent, path + ':' + (index + 1) + ': orphan scenario ' + id);
+      parent.ruleText ??= lines.slice(parent.line - 1, index).join('\n').trimEnd();
     } else {
       closeRequirement(index);
     }
@@ -132,9 +135,10 @@ export function parseSpec(path: string, capability: string, source = readFileSyn
     entry.body = lines.slice(entry.line - 1, entry.end).join('\n').trimEnd();
     if (entry.kind === 'AC') {
       check(entry.body.split('\n').slice(1).join('\n').trim(), entry.id + ': empty scenario');
-      const manual = entry.body.match(MANUAL);
+      const visible = visibleLines(entry.body).map(line => line.text).join('\n');
+      const manual = visible.match(MANUAL);
       if (manual) entry.manual = manual[1].trim();
-      const examples = examplesTable(entry.id, entry.body);
+      const examples = examplesTable(entry.id, visible);
       if (examples) entry.examples = examples;
     } else {
       check(entries.some(e => e.parent === entry.id), entry.id + ': no acceptance criteria');
@@ -197,7 +201,10 @@ export function examplesTable(id: string, body: string): Record<string, string>[
 }
 
 /** Scenario text without its examples table: a change only in the table changes data, not the rule's wording. */
-export const withoutExamples = (body: string) => body.split('\n').filter(line => !isRow(line)).join('\n').trim();
+export function withoutExamples(body: string): string {
+  const rows = new Set(visibleLines(body).filter(line => isRow(line.text)).map(line => line.index));
+  return body.split('\n').filter((_, index) => !rows.has(index)).join('\n').trim();
+}
 
 /** Normative equality: the same requirements and scenarios, ignoring Purpose and other prose. */
 export function sameRequirements(a: Catalog, b: Catalog): string[] {
@@ -296,7 +303,7 @@ export function changedIds(before: Catalog, after: Catalog): Set<string> {
   const changed = new Set<string>();
   for (const e of after.values()) {
     const old = before.get(e.id);
-    if (!old || old.body !== e.body || old.capability !== e.capability) changed.add(e.id);
+    if (!old || (old.ruleText ?? old.body) !== (e.ruleText ?? e.body) || old.capability !== e.capability || old.parent !== e.parent) changed.add(e.id);
   }
   for (const e of after.values()) {
     if (e.parent && changed.has(e.parent)) changed.add(e.id);

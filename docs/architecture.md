@@ -31,7 +31,7 @@ Earlier versions mapped requirements to source files (`sdd:implements` markers, 
 
 **Tests of unchanged rules are protected.** Test blocks are read in the base version (from a line naming a criterion to the next line naming another one). If a block of a criterion whose rule did not change on the branch is edited or deleted, `check` and the PR summary list it; `frozen_acceptance: true` makes it fail. Added blocks and appended tests are never reported. Shared drivers and helpers outside the blocks are not tracked: they are code, kept small and reviewed.
 
-**Examples from the specification.** A scenario may hold one Markdown table. The tool writes all tables to `.sdd/examples.json` before each test run, from the specs being checked (after the change for `check CHANGE`). Tests read rows as plain strings and convert them. A change that only touches table values needs no test edit, so it raises no review hint.
+**Examples from the specification.** A scenario may hold one Markdown table. The tool writes all tables to `.sdd/examples.json` before each test run, from the specs being checked (after the change for `check CHANGE`). Tests read rows as plain strings and convert them. Changes to an existing criterion’s example rows appear in review hints with sample old and new values. Reviewers can confirm that the tests consume those rows.
 
 **Changed criterion, unchanged test: a hint.** When a delta changes a scenario's wording and no file naming it changed, the old test may still prove the old rule. `check` and the PR summary show this to the reviewer. It is not a gate: editing another test in the same file would pass it, and a correct change in a shared helper would be blocked.
 
