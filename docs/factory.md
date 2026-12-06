@@ -91,7 +91,7 @@ Paseo Hub (self-hosted, Docker) ──► factory daemon (Docker: Paseo + OMP + 
 - **Hub** runs once per machine: `factory/hub/compose.yml` in this repository (PostgreSQL, dashboard on `http://localhost:3000`).
 - **Factory daemon** runs once per product: `.paseo/factory/` in the product (Dockerfile with the product toolchain, compose file, `.env`). It joins the `sdd-factory` network and reaches Hub at `http://localhost:3000` through a local forward, because Paseo accepts plain HTTP only for a loopback Hub.
 - **Agents** run as the GitHub App bot with a short-lived token per run. The App needs contents, issues and pull requests (read and write) plus checks and commit statuses (read), and no workflow access, so agents cannot change CI.
-- **Polling** needs no public address. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
+- **Polling** needs no public address. The dispatcher runs every two hours (`rule` in `.paseo/triggers/sdd-dispatch.yml`), so each step of a work item (start, review, merge) waits up to that long; `paseo hub run sdd-dispatch` runs a tick at once. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
 
 ## Set up
 

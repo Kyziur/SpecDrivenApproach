@@ -1,4 +1,5 @@
-# Dispatcher tick every 10 minutes (or now: paseo hub run sdd-dispatch): polls GitHub and starts sdd-deliver / sdd-review runs (docs/factory.md).
+# Dispatcher tick every 2 hours (or now: paseo hub run sdd-dispatch): polls GitHub and starts sdd-deliver / sdd-review runs (docs/factory.md).
+# Each step of a work item (start, review, merge) waits for the next tick; shorten the interval for faster flow.
 # Runs in the daemon's product clone, which it fast-forwards to origin/main first. Replace every REPLACE_* value.
 name: sdd-dispatch
 enabled: true
@@ -7,7 +8,7 @@ on:
   schedule.tick:
     recurrence:
       start: "2026-01-01T00:00:00"
-      rule: "FREQ=MINUTELY;INTERVAL=10"
+      rule: "FREQ=HOURLY;INTERVAL=2"
       timezone: UTC
 run:
   target:
