@@ -4,9 +4,5 @@
   "max_review_rounds": 3,
   "stale_hours": 6,
   "merge": "auto",
-  "humans": [],
-  "triggers": {
-    "deliver": "sdd-deliver",
-    "review": "sdd-review"
-  }
+  "humans": []
 }

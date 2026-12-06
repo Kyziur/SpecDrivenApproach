@@ -64,14 +64,27 @@ export function readConfig(root: string): Config {
   if (data.version !== 1) throw new Error('Unsupported factory.json version');
   if (data.merge !== 'auto' && data.merge !== 'human') throw new Error('merge must be "auto" or "human"');
   if (!Array.isArray(data.humans) || data.humans.some(h => typeof h !== 'string')) throw new Error('humans must be GitHub logins');
-  const triggers = data.triggers ?? { deliver: 'sdd-deliver', review: 'sdd-review' };
   return {
     version: 1, merge: data.merge, humans: data.humans,
     max_parallel: positive(data.max_parallel, 'max_parallel'),
     max_review_rounds: positive(data.max_review_rounds, 'max_review_rounds'),
     stale_hours: positive(data.stale_hours, 'stale_hours'),
-    triggers: { deliver: triggers.deliver ?? 'sdd-deliver', review: triggers.review ?? 'sdd-review' },
+    triggers: { deliver: triggerFile(root, 'sdd-deliver').name, review: triggerFile(root, 'sdd-review').name },
   };
+}
+
+/**
+ * Name and working directory of one of the product's triggers. Hub trigger names are unique per organization,
+ * so each product names its triggers itself (`sdd-<product>-deliver`); the file names stay fixed.
+ */
+export function triggerFile(root: string, file: 'sdd-deliver' | 'sdd-review' | 'sdd-dispatch') {
+  const path = '.paseo/triggers/' + file + '.yml';
+  const text = readFileSync(join(root, path), 'utf8');
+  const name = text.match(/^name:\s*(\S+)/m)?.[1];
+  const cwd = text.match(/^\s+cwd:\s*(\S+)/m)?.[1];
+  if (!name || !cwd) throw new Error('name or run.target.cwd missing in ' + path);
+  if (name.includes('REPLACE_')) throw new Error(path + ' still has REPLACE_* placeholders (docs/factory-setup.md, step 7)');
+  return { name, cwd };
 }
 
 /** Issue numbers listed on the issue's `Depends on:` line. */
@@ -277,7 +290,7 @@ export function apply(cwd: string, actions: Action[], log: (line: string) => voi
       if (action.kind === 'merge') gh(cwd, 'pr', 'merge', String(action.pr), '--squash', '--delete-branch');
       else if (action.kind === 'run') {
         const inputs = Object.entries(action.inputs).flatMap(([k, v]) => ['-i', `${k}=${v}`]);
-        run('paseo', ['hub', 'run', action.trigger, ...inputs, '--delivery-key', action.key, '--json'], cwd);
+        run('paseo', ['hub', 'run', action.trigger, ...inputs, '--delivery-key', action.trigger + '-' + action.key, '--json'], cwd);
       } else if (action.kind === 'label') {
         gh(cwd, action.target, 'edit', String(action.number),
           ...action.add.flatMap(l => ['--add-label', l]), ...action.remove.flatMap(l => ['--remove-label', l]));
@@ -317,17 +330,14 @@ export function tick(root: string) {
   const env = readFileSync(join(root, '.paseo/factory/.env'), 'utf8');
   const project = env.match(/^COMPOSE_PROJECT_NAME=(.+)$/m)?.[1].trim();
   if (!project) throw new Error('COMPOSE_PROJECT_NAME missing in .paseo/factory/.env');
-  const trigger = readFileSync(join(root, '.paseo/triggers/sdd-dispatch.yml'), 'utf8');
-  const name = trigger.match(/^name:\s*(\S+)/m)?.[1];
-  const cwd = trigger.match(/^\s+cwd:\s*(\S+)/m)?.[1];
-  if (!name || !cwd) throw new Error('name or run.target.cwd missing in .paseo/triggers/sdd-dispatch.yml');
+  const { name, cwd } = triggerFile(root, 'sdd-dispatch');
   return run('docker', ['exec', '--user', 'paseo', '-w', cwd, `${project}-daemon-1`, 'paseo', 'hub', 'run', name], root);
 }
 
 const USAGE = `factory COMMAND (run from the product root)
 
   dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale (docs/factory.md)
-  tick                   start the sdd-dispatch trigger in Hub now (on the computer running the factory daemon)
+  tick                   start the product's dispatcher trigger in Hub now (on the computer running the factory daemon)
   status                 work items and factory pull requests as JSON
   labels                 create or update the factory labels on GitHub
   profiles [--config P]  merge .paseo/profiles.json into the Paseo daemon config (default ~/.paseo/config.json)`;

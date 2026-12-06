@@ -140,6 +140,7 @@ On your computer, in the product:
 
    | Placeholder | Value |
    | --- | --- |
+   | `REPLACE_PRODUCT` | Short lowercase product name, unique on this Hub, e.g. `imager`: triggers become `sdd-imager-deliver`, `sdd-imager-review`, `sdd-imager-dispatch` |
    | `REPLACE_DAEMON` | Daemon slug from step 5 |
    | `REPLACE_REPOSITORY_NAME` | Repository name, e.g. `my-product` (the clone is `/workspace/<name>`) |
    | `REPLACE_REPOSITORY` | `<owner>/<repository>` |
@@ -170,18 +171,18 @@ exit
 
 `--dry-run` validates every trigger against the daemon (provider, model, mode). The GitHub connection slug is checked only when a run starts.
 
-**Success:** `deploy` lists `sdd-deliver`, `sdd-review` and `sdd-dispatch`; Hub → **Triggers** shows them.
+**Success:** `deploy` lists the product's three triggers (`sdd-<product>-deliver`, `-review`, `-dispatch`); Hub → **Triggers** shows them next to other products' triggers.
 
 ## 9. First run
 
 1. Create an issue for a change that is already on `main` (a merged proposal) with the line `Change: <change-id>` in its body, or a bug without that line. Add the label `sdd:ready`.
-2. Start a dispatcher tick instead of waiting for the schedule:
+2. Start a dispatcher tick instead of waiting for the schedule, on your computer in the product:
 
    ```console
-   docker exec --user paseo -w /workspace/<repository> <container> paseo hub run sdd-dispatch
+   node .sdd/factory.ts tick
    ```
 
-3. Expected sequence (each step after the next tick, or after another `paseo hub run sdd-dispatch`):
+3. Expected sequence (each step after the next tick, or after another `tick`):
    - the issue gets `sdd:in-progress`; a developer run appears in Hub → **Activity**;
    - a pull request by `<app>[bot]` with label `sdd:factory`, `Closes #<issue>`, and a green `sdd` check;
    - a review comment starting with `<!-- sdd-review sha=… verdict=… -->` and label `sdd:approved` or `sdd:changes-requested`;
@@ -199,13 +200,13 @@ exit
 | Task | How |
 | --- | --- |
 | After the computer starts | Nothing, if Docker Desktop starts at sign-in (**Settings → General → Start Docker Desktop when you sign in**): the Hub, PostgreSQL and every factory daemon use `restart: unless-stopped` and come back with Docker, and the daemon reconnects to Hub by itself. Hub runs one catch-up tick for a schedule missed while it was down. Check with `docker ps` and Hub → **Daemons**. |
-| Run a tick now | Paseo app → the product's workspace → **Scripts** → `sdd-tick` (from `paseo.json`), or `node .sdd/factory.ts tick` in the product. Both run `paseo hub run sdd-dispatch` in the product's container; Hub's dashboard has no run button for manual triggers. |
+| Run a tick now | Paseo app → the product's workspace → **Scripts** → `sdd-tick` (from `paseo.json`), or `node .sdd/factory.ts tick` in the product. Both start the product's dispatch trigger in its container; Hub's dashboard has no run button for manual triggers. |
 | Pause the factory | Set `enabled: false` in `.paseo/triggers/sdd-dispatch.yml`, push, deploy as in step 8. Or stop the daemon: `docker compose stop` in `.paseo/factory`. |
 | Change the cadence | Edit `rule:` in `sdd-dispatch.yml` (RFC 5545, e.g. `FREQ=HOURLY;INTERVAL=2`), push, deploy. |
 | Upgrade OMP or Paseo | Change `OMP_VERSION` / `PASEO_VERSION` in `Dockerfile`, `docker compose up -d --build`. Logins and clones live in volumes and stay. |
 | Change OMP settings of the agents | Edit `.paseo/factory/omp-settings.json`, then `docker compose restart` in `.paseo/factory`. The log shows `omp-settings.json: applied N settings`. |
 | Upgrade the Hub | Back up the `sdd-hub_hub-db` volume, then `docker compose pull && docker compose up -d` in `<sda>/factory/hub`. |
-| Add a product | Steps 1, 4–9 for that product with its own `COMPOSE_PROJECT_NAME` and `FACTORY_PORT`; in step 3 only add the repository to the App installation. |
+| Add a product | Steps 1, 4–9 for that product with its own `COMPOSE_PROJECT_NAME`, `FACTORY_PORT` and `REPLACE_PRODUCT`; in step 3 only add the repository to the App installation. See [several products](factory.md#several-products). |
 | Stop everything | `docker compose down` in each product's `.paseo/factory` and in `<sda>/factory/hub`. Add `-v` only to delete data: Hub accounts and triggers, agent logins, clones. |
 
 ## Troubleshooting

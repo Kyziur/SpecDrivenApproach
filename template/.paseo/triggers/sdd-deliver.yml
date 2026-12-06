@@ -1,6 +1,6 @@
 # Developer run: one issue (new work) or one factory pull request (review feedback, @sdd request).
 # Started by the dispatcher (node .sdd/factory.ts dispatch). Replace every REPLACE_* value, then `paseo hub deploy`.
-name: sdd-deliver
+name: sdd-REPLACE_PRODUCT-deliver
 enabled: true
 on:
   manual.run: {}
