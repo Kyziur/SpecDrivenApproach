@@ -147,14 +147,17 @@ MCP servers are configured per OMP installation, so the container and your compu
 
 | Server | Your sessions (Windows) | Factory agents (container) |
 | --- | --- | --- |
-| Design tool (FigCraft) | `.omp/mcp.json` in the product, installed by SDD, starts `figcraft-cli mcp` confined to the repository. It takes precedence over a same-named server in your user `mcp.json`. Needs the FigCraft folder on `PATH` ([setup](factory-setup.md#what-you-need)). | The same entry: the image ships the Linux FigCraft CLI (`FIGCRAFT_VERSION` in the Dockerfile, checksum-verified), headless and confined to the run's worktree. Developers read exact layout, colors and text from the design source, export assets, and compare the built UI with a frame; reviewers check against the same source. |
+| Design tool (FigCraft) | `.omp/mcp.json` in the product, installed by SDD, starts `figcraft-cli mcp` confined to the repository. It takes precedence over a same-named server in your user `mcp.json`. Needs the FigCraft folder on `PATH` ([setup](factory-setup-computer.md#1-install-the-prerequisites)). | The same entry: the image ships the Linux FigCraft CLI (`FIGCRAFT_VERSION` in the Dockerfile, checksum-verified), headless and confined to the run's worktree. Developers read exact layout, colors and text from the design source, export assets, and compare the built UI with a frame; reviewers check against the same source. |
 | Your own servers (e.g. Grafana) | User `~/.omp/agent/mcp.json`, unchanged. | Not available. The container has no Docker and none of your tokens, on purpose. If a product's agents need one, run it as a separate container on the `sdd-factory` network with an HTTP transport and add it with a `url` to the product's `.omp/mcp.json`; give it a token scoped to that product only. |
 
 The UI to implement lives in the repository, reviewed with the specification: the design source (`docs/design/<product>.figcraft`), one snapshot per screen (`docs/design/<capability>/<screen>.png`, readable without FigCraft, also on GitHub), shipped assets in the product's asset folder, and `figcraft.connect.json` at the root. See the skill `sdd-design`.
 
 ## Set up
 
-Follow [Set up the agent factory](factory-setup.md): prerequisites, Hub, GitHub App, the product's daemon, logins, triggers, a first run, day-to-day operation and troubleshooting, step by step with a success signal for each step.
+Two guides, step by step with a success signal for each step:
+
+1. [Once per computer](factory-setup-computer.md): prerequisites, the Hub, the GitHub App, optional role profiles.
+2. [Per product](factory-setup-product.md): App access, the product's daemon, logins, clone, configuration, triggers, a first run, day-to-day operation and troubleshooting.
 
 ## Limits
 

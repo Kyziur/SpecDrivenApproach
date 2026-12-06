@@ -83,7 +83,7 @@ export function triggerFile(root: string, file: 'sdd-deliver' | 'sdd-review' | '
   const name = text.match(/^name:\s*(\S+)/m)?.[1];
   const cwd = text.match(/^\s+cwd:\s*(\S+)/m)?.[1];
   if (!name || !cwd) throw new Error('name or run.target.cwd missing in ' + path);
-  if (name.includes('REPLACE_')) throw new Error(path + ' still has REPLACE_* placeholders (docs/factory-setup.md, step 7)');
+  if (name.includes('REPLACE_')) throw new Error(path + ' still has REPLACE_* placeholders (SpecDrivenApproach docs/factory-setup-product.md, step 6)');
   return { name, cwd };
 }
 
