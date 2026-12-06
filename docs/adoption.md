@@ -8,7 +8,7 @@ cd /path/to/product
 npm ci --prefix .sdd
 ```
 
-The installer adds `.sdd/` (CLI, pinned OpenSpec, settings), the skill in `.agents/skills/sdd/` and an identical copy in `.claude/skills/sdd/`, a short block in `AGENTS.md` and `CLAUDE.md` (`@AGENTS.md`), and `openspec/config.yaml` with business-language rules if none exists. Existing files are never overwritten.
+The installer adds managed `.sdd/` tools, role skills under `.agents/skills/` with matching `.claude/skills/` copies, and factory daemon helpers. It also creates user-owned factory configuration, trigger and documentation templates only when missing; `init` and `update` never overwrite or remove them, and a deleted file is restored on the next install. It adds short entry blocks to `AGENTS.md` and `CLAUDE.md` (`@AGENTS.md`) and creates `openspec/config.yaml` only when none exists. `.sdd/settings.json` retains its existing v3 migration.
 
 ## 2. Tell SDD how to run the acceptance tests
 

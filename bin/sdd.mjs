@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, realpathSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -9,14 +9,31 @@ const template = fileURLToPath(new URL('../template/', import.meta.url));
 const START = '<!-- sdd:start -->';
 const END = '<!-- sdd:end -->';
 const MANIFEST = '.sdd/install-manifest.json';
-const SKILL = '.agents/skills/sdd/SKILL.md';
 const normalize = text => text.replace(/\r\n?/g, '\n');
 const digest = value => createHash('sha256').update(normalize(value.toString('utf8'))).digest('hex');
-const USER_OWNED = ['.sdd/entry.md', '.sdd/openspec-config.yaml', '.sdd/settings.json'];
+const USER_OWNED_PATHS = new Set([
+  '.sdd/entry.md',
+  '.sdd/openspec-config.yaml',
+  '.sdd/settings.json',
+  '.sdd/factory.json',
+  '.paseo/factory/Dockerfile',
+  '.paseo/factory/compose.yml',
+  '.paseo/factory/.env.example',
+  '.paseo/profiles.json',
+  'paseo.json',
+  '.github/pull_request_template.md',
+]);
+const USER_OWNED_PREFIXES = ['.paseo/triggers/', 'docs/'];
+const USER_OWNED_SPECIAL = new Set(['.sdd/entry.md', '.sdd/openspec-config.yaml', '.sdd/settings.json']);
+const isUserOwned = rel => USER_OWNED_PATHS.has(rel) || USER_OWNED_PREFIXES.some(prefix => rel.startsWith(prefix));
+const isSecretFile = rel => basename(rel) === '.env';
 
 function files(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry =>
     entry.isDirectory() ? (entry.name === 'node_modules' ? [] : files(join(dir, entry.name))) : [join(dir, entry.name)]);
+}
+function templateFiles() {
+  return files(template).map(source => [relative(template, source).replaceAll('\\', '/'), source]);
 }
 
 function ensureSafe(target, path) {
@@ -25,14 +42,15 @@ function ensureSafe(target, path) {
   }
 }
 
-function managedFiles() {
+function managedFiles(sources) {
   const result = new Map();
-  for (const source of files(template)) {
-    const rel = relative(template, source).replaceAll('\\', '/');
-    if (!USER_OWNED.includes(rel)) result.set(rel, readFileSync(source));
+  for (const [rel, source] of sources) {
+    if (isSecretFile(rel) || isUserOwned(rel)) continue;
+    const bytes = readFileSync(source);
+    result.set(rel, bytes);
+    const skill = /^\.agents\/skills\/([^/]+)\/SKILL\.md$/.exec(rel);
+    if (skill) result.set(`.claude/skills/${skill[1]}/SKILL.md`, bytes);
   }
-  // Claude Code reads skills only from .claude/skills; ship an identical copy, not a pointer.
-  result.set('.claude/skills/sdd/SKILL.md', result.get(SKILL));
   return result;
 }
 
@@ -64,7 +82,8 @@ export function install(target, upgrade = false) {
   const pending = new Map();
   const removals = [];
   const nextManifest = { version: 1, files: {}, blocks: {} };
-  const managed = managedFiles();
+  const sources = templateFiles();
+  const managed = managedFiles(sources);
 
   for (const [rel, bytes] of managed) {
     const dest = join(target, rel);
@@ -77,10 +96,16 @@ export function install(target, upgrade = false) {
     }
     pending.set(dest, bytes);
   }
+  for (const [rel, source] of sources) {
+    if (!isUserOwned(rel) || USER_OWNED_SPECIAL.has(rel) || isSecretFile(rel)) continue;
+    const dest = join(target, rel);
+    ensureSafe(target, dest);
+    if (!existsSync(dest)) pending.set(dest, readFileSync(source));
+  }
 
   // Files an older version managed and this one does not: remove them only if the user never edited them.
   for (const [rel, old] of Object.entries(oldManifest?.files ?? {})) {
-    if (managed.has(rel)) continue;
+    if (managed.has(rel) || isUserOwned(rel)) continue;
     const dest = join(target, rel);
     if (existsSync(dest) && digest(readFileSync(dest)) === old) removals.push(dest);
   }
@@ -142,7 +167,7 @@ export function install(target, upgrade = false) {
   const ignore = join(target, '.gitignore');
   ensureSafe(target, ignore);
   const previous = existsSync(ignore) ? normalize(readFileSync(ignore, 'utf8')) : '';
-  const additions = ['/.sdd/node_modules/', '/.sdd/results/', '/.sdd/examples.json'].filter(line => !previous.split('\n').includes(line));
+  const additions = ['/.sdd/node_modules/', '/.sdd/results/', '/.sdd/examples.json', '/.paseo/factory/.env'].filter(line => !previous.split('\n').includes(line));
   if (additions.length) pending.set(ignore, Buffer.from(previous.trimEnd() + '\n\n' + additions.join('\n') + '\n'));
 
   const manifest = Buffer.from(JSON.stringify(nextManifest, null, 2) + '\n');

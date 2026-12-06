@@ -1,0 +1,347 @@
+#!/usr/bin/env node
+/**
+ * Agent factory dispatcher. Reads issues and factory pull requests with `gh`, decides deterministically,
+ * then merges, labels and starts Paseo Hub runs. All state lives on GitHub (see docs/factory.md).
+ */
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export type Config = {
+  version: 1;
+  max_parallel: number;
+  max_review_rounds: number;
+  stale_hours: number;
+  merge: 'auto' | 'human';
+  humans: string[];
+  triggers: { deliver: string; review: string };
+};
+export type Comment = { id: string; author: string; body: string; createdAt: string };
+export type Checks = 'pass' | 'fail' | 'pending' | 'none';
+export type Pull = {
+  number: number; author: string; headSha: string; draft: boolean; mergeable: boolean;
+  labels: string[]; body: string; comments: Comment[]; checks: Checks;
+};
+export type Issue = { number: number; labels: string[]; body: string; updatedAt: string };
+export type State = { issues: Issue[]; pulls: Pull[]; closed: Set<number>; now: Date };
+export type Action =
+  | { kind: 'merge'; pr: number; reason: string }
+  | { kind: 'run'; trigger: string; inputs: Record<string, number>; key: string; reason: string }
+  | { kind: 'label'; target: 'issue' | 'pr'; number: number; add: string[]; remove: string[]; reason: string }
+  | { kind: 'comment'; target: 'issue' | 'pr'; number: number; body: string };
+
+export const LABELS = {
+  ready: 'sdd:ready', inProgress: 'sdd:in-progress', factory: 'sdd:factory',
+  approved: 'sdd:approved', changes: 'sdd:changes-requested', human: 'sdd:needs-human',
+} as const;
+const LABEL_INFO: Record<string, [string, string]> = {
+  [LABELS.ready]: ['0e8a16', 'Factory: start this issue when its dependencies are closed'],
+  [LABELS.inProgress]: ['1d76db', 'Factory: a developer run was started'],
+  [LABELS.factory]: ['5319e7', 'Factory: pull request made by the factory'],
+  [LABELS.approved]: ['0e8a16', 'Factory: reviewer approved the head commit'],
+  [LABELS.changes]: ['d93f0b', 'Factory: reviewer requested changes on the head commit'],
+  [LABELS.human]: ['b60205', 'Factory stopped: read the last comment, remove the label to continue'],
+};
+
+const REVIEW = /<!--\s*sdd-review\s+sha=([0-9a-f]{40})\s+verdict=(approve|changes)\s*-->/;
+const FIXED = /<!--\s*sdd-fix\s+for=([0-9a-f]{40})\s*-->/;
+
+export function readConfig(root: string): Config {
+  const path = join(root, '.sdd/factory.json');
+  if (!existsSync(path)) throw new Error('Missing .sdd/factory.json');
+  const data = JSON.parse(readFileSync(path, 'utf8')) as Partial<Config>;
+  const positive = (value: unknown, name: string) => {
+    if (!Number.isInteger(value) || (value as number) < 1) throw new Error(name + ' must be a positive integer');
+    return value as number;
+  };
+  if (data.version !== 1) throw new Error('Unsupported factory.json version');
+  if (data.merge !== 'auto' && data.merge !== 'human') throw new Error('merge must be "auto" or "human"');
+  if (!Array.isArray(data.humans) || data.humans.some(h => typeof h !== 'string')) throw new Error('humans must be GitHub logins');
+  const triggers = data.triggers ?? { deliver: 'sdd-deliver', review: 'sdd-review' };
+  return {
+    version: 1, merge: data.merge, humans: data.humans,
+    max_parallel: positive(data.max_parallel, 'max_parallel'),
+    max_review_rounds: positive(data.max_review_rounds, 'max_review_rounds'),
+    stale_hours: positive(data.stale_hours, 'stale_hours'),
+    triggers: { deliver: triggers.deliver ?? 'sdd-deliver', review: triggers.review ?? 'sdd-review' },
+  };
+}
+
+/** Issue numbers listed on the issue's `Depends on:` line. */
+export function dependencies(body: string): number[] {
+  const line = body.match(/^\s*Depends on:(.*)$/im)?.[1] ?? '';
+  return [...line.matchAll(/#(\d+)/g)].map(m => Number(m[1]));
+}
+
+/** The issue a pull request closes (`Closes #N`, `Fixes #N` or `Resolves #N`). */
+export function closedIssue(body: string): number | undefined {
+  const match = body.match(/\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)/i);
+  return match ? Number(match[1]) : undefined;
+}
+
+type Marker = { sha: string; verdict: 'approve' | 'changes'; at: string };
+/** Review markers written by the pull request author (the factory bot) or a listed human, oldest first. */
+function markers(pull: Pull, config: Config): Marker[] {
+  return pull.comments
+    .filter(c => c.author === pull.author || config.humans.includes(c.author))
+    .flatMap(c => {
+      const m = c.body.match(REVIEW);
+      return m ? [{ sha: m[1], verdict: m[2] as Marker['verdict'], at: c.createdAt }] : [];
+    });
+}
+
+export function plan(state: State, config: Config): Action[] {
+  const actions: Action[] = [];
+  // Hub starts one run per delivery key. Pull request keys also carry a stale_hours window, so a run that died
+  // without leaving its marker is retried in the next window instead of never.
+  const window = Math.floor(state.now.getTime() / (config.stale_hours * 3_600_000));
+  const key = (...parts: (string | number)[]) => [...parts, window].join('-');
+  const short = (sha: string) => sha.slice(0, 12);
+
+  for (const pull of state.pulls) {
+    if (pull.draft || pull.labels.includes(LABELS.human)) continue;
+    const all = markers(pull, config);
+    const head = all.filter(m => m.sha === pull.headSha).at(-1);
+    const issue = closedIssue(pull.body) ?? 0;
+    const pending = pull.comments.filter(c => config.humans.includes(c.author) && /@sdd\b/i.test(c.body)
+      && !pull.comments.some(r => r.author === pull.author && r.createdAt > c.createdAt));
+
+    if (pending.length) {
+      const last = pending.at(-1)!;
+      actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
+        key: key('comment', pull.number, last.id), reason: `#${pull.number}: request from ${last.author}` });
+      continue;
+    }
+    if (!head) {
+      actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
+        key: key('review', pull.number, short(pull.headSha)), reason: `#${pull.number}: head ${short(pull.headSha)} not reviewed` });
+      continue;
+    }
+    if (head.verdict === 'approve') {
+      if (config.merge === 'auto' && pull.checks === 'pass' && pull.mergeable) {
+        actions.push({ kind: 'merge', pr: pull.number, reason: `#${pull.number}: approved, checks passed` });
+      } else if (pull.checks === 'fail') {
+        actions.push({ kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
+          reason: `#${pull.number}: approved but checks failed` });
+        actions.push({ kind: 'comment', target: 'pr', number: pull.number,
+          body: 'The reviewer approved this commit but required checks failed. Fix the checks or comment `@sdd` with instructions, then remove `sdd:needs-human`.' });
+      }
+      continue;
+    }
+    // The developer answered this review without new commits (e.g. disputes a finding): review the same commit again.
+    const answer = pull.comments.filter(c => c.author === pull.author && c.body.match(FIXED)?.[1] === pull.headSha).at(-1);
+    if (answer && answer.createdAt > head.at) {
+      actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
+        key: key('review', pull.number, short(pull.headSha), answer.id), reason: `#${pull.number}: developer answered the review` });
+      continue;
+    }
+    const rounds = all.filter(m => m.verdict === 'changes').length;
+    if (rounds > config.max_review_rounds) {
+      actions.push({ kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
+        reason: `#${pull.number}: ${rounds} change requests` });
+      actions.push({ kind: 'comment', target: 'pr', number: pull.number,
+        body: `The factory stopped after ${rounds} change requests. Decide how to proceed (comment \`@sdd\` with instructions), then remove \`sdd:needs-human\`.` });
+      continue;
+    }
+    actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
+      key: key('fix', pull.number, short(pull.headSha), rounds), reason: `#${pull.number}: changes requested on ${short(pull.headSha)}` });
+  }
+
+  const linked = new Set(state.pulls.map(p => closedIssue(p.body)).filter((n): n is number => n !== undefined));
+  const open = new Set(state.issues.map(i => i.number));
+  const busy = state.issues.filter(i => i.labels.includes(LABELS.inProgress));
+  for (const issue of busy) {
+    const idle = (state.now.getTime() - Date.parse(issue.updatedAt)) / 3_600_000;
+    if (!linked.has(issue.number) && !issue.labels.includes(LABELS.human) && idle >= config.stale_hours) {
+      actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.human], remove: [],
+        reason: `#${issue.number}: no pull request after ${Math.floor(idle)} h` });
+      actions.push({ kind: 'comment', target: 'issue', number: issue.number,
+        body: `No factory pull request for ${Math.floor(idle)} hours. Check the run in Hub, then remove \`sdd:needs-human\` and add \`sdd:ready\` to start again.` });
+    }
+  }
+
+  let slots = config.max_parallel - busy.length;
+  const ready = state.issues
+    .filter(i => i.labels.includes(LABELS.ready) && !i.labels.includes(LABELS.inProgress) && !i.labels.includes(LABELS.human))
+    .sort((a, b) => a.number - b.number);
+  for (const issue of ready) {
+    if (slots <= 0) break;
+    const waiting = dependencies(issue.body).filter(d => open.has(d) || !state.closed.has(d));
+    if (waiting.length) continue;
+    slots--;
+    actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue: issue.number, pr: 0 },
+      key: `deliver-${issue.number}-${Date.parse(issue.updatedAt)}`, reason: `#${issue.number}: ready` });
+    actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.inProgress], remove: [LABELS.ready],
+      reason: `#${issue.number}: started` });
+  }
+  return actions;
+}
+
+/* ---------- GitHub and Hub I/O ---------- */
+
+function run(command: string, args: string[], cwd: string): string {
+  return execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+}
+const gh = (cwd: string, ...args: string[]) => run('gh', args, cwd);
+
+/** A failed command's stderr (gh and paseo explain failures there), else the error message. */
+function errorText(error: unknown): string {
+  const stderr = error && typeof error === 'object' && 'stderr' in error ? String(error.stderr ?? '') : '';
+  return (stderr || (error instanceof Error ? error.message : String(error))).trim();
+}
+
+type RestComment = { node_id: string; user: { login: string } | null; body: string | null; created_at: string };
+type GhCheck = { status?: string; conclusion?: string; state?: string };
+
+export function checksOf(rollup: GhCheck[]): Checks {
+  if (!rollup.length) return 'none';
+  const results = rollup.map(c => (c.conclusion || c.state || '').toUpperCase());
+  if (results.some(r => ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE'].includes(r))) return 'fail';
+  if (rollup.some((c, i) => (c.status && c.status.toUpperCase() !== 'COMPLETED') || ['', 'PENDING', 'EXPECTED'].includes(results[i]))) return 'pending';
+  return 'pass';
+}
+
+export function gather(cwd: string, now = new Date()): State {
+  const issues = new Map<number, Issue>();
+  for (const label of [LABELS.ready, LABELS.inProgress]) {
+    const list = JSON.parse(gh(cwd, 'issue', 'list', '--state', 'open', '--label', label, '--limit', '200',
+      '--json', 'number,labels,body,updatedAt')) as { number: number; labels: { name: string }[]; body: string; updatedAt: string }[];
+    for (const i of list) issues.set(i.number, { number: i.number, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt });
+  }
+  const raw = JSON.parse(gh(cwd, 'pr', 'list', '--state', 'open', '--label', LABELS.factory, '--limit', '100',
+    '--json', 'number,author,headRefOid,isDraft,mergeable,labels,body')) as {
+    number: number; author: { login: string; is_bot?: boolean }; headRefOid: string; isDraft: boolean; mergeable: string;
+    labels: { name: string }[]; body: string;
+  }[];
+  const pulls: Pull[] = raw.map(p => {
+    // Comments come from the REST API, which names an App's bot `<slug>[bot]`: no person can take that login,
+    // so a review marker cannot be forged by a user who registers the App's slug as a username.
+    const pages = JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/issues/${p.number}/comments`, '--paginate', '--slurp')) as RestComment[][];
+    // REST needs only checks: read and statuses: read; `gh pr view --json statusCheckRollup` asks for more.
+    let checks: Checks = 'pending';
+    try {
+      const runs = JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/commits/${p.headRefOid}/check-runs`, '--paginate', '--slurp')) as
+        { check_runs: { status: string; conclusion: string | null }[] }[];
+      const statuses = JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/commits/${p.headRefOid}/statuses`, '--paginate', '--slurp')) as
+        { context: string; state: string }[][];
+      // Statuses are listed newest first; only the latest per context counts.
+      const latest = new Map<string, string>();
+      for (const s of statuses.flat()) if (!latest.has(s.context)) latest.set(s.context, s.state);
+      checks = checksOf([
+        ...runs.flatMap(page => page.check_runs).map(r => ({ status: r.status, conclusion: r.conclusion ?? '' })),
+        ...[...latest.values()].map(state => ({ state })),
+      ]);
+    } catch (error) {
+      if (!/not accessible by integration|HTTP 403/i.test(errorText(error))) throw error;
+      console.error(`#${p.number}: checks unknown, nothing merges. Grant the GitHub App read access to Checks and Commit statuses, and request checks: read, statuses: read in the sdd-dispatch trigger.`);
+    }
+    return {
+      number: p.number, headSha: p.headRefOid, draft: p.isDraft, mergeable: p.mergeable === 'MERGEABLE',
+      author: p.author.is_bot ? p.author.login.replace(/^app\//, '') + '[bot]' : p.author.login,
+      labels: p.labels.map(l => l.name), body: p.body, checks,
+      comments: pages.flat().map(c => ({ id: c.node_id, author: c.user?.login ?? '', body: c.body ?? '', createdAt: c.created_at })),
+    };
+  });
+  const closed = new Set<number>();
+  for (const n of new Set([...issues.values()].flatMap(i => dependencies(i.body)))) {
+    if (issues.has(n)) continue;
+    const { state } = JSON.parse(gh(cwd, 'issue', 'view', String(n), '--json', 'state')) as { state: string };
+    if (state === 'CLOSED') closed.add(n);
+  }
+  return { issues: [...issues.values()], pulls, closed, now };
+}
+
+export function apply(cwd: string, actions: Action[], log: (line: string) => void) {
+  let failures = 0;
+  for (const action of actions) {
+    try {
+      if (action.kind === 'merge') gh(cwd, 'pr', 'merge', String(action.pr), '--squash', '--delete-branch');
+      else if (action.kind === 'run') {
+        const inputs = Object.entries(action.inputs).flatMap(([k, v]) => ['-i', `${k}=${v}`]);
+        run('paseo', ['hub', 'run', action.trigger, ...inputs, '--delivery-key', action.key, '--json'], cwd);
+      } else if (action.kind === 'label') {
+        gh(cwd, action.target, 'edit', String(action.number),
+          ...action.add.flatMap(l => ['--add-label', l]), ...action.remove.flatMap(l => ['--remove-label', l]));
+      } else gh(cwd, action.target, 'comment', String(action.number), '--body', action.body);
+      log('ok   ' + describe(action));
+    } catch (error) {
+      failures++;
+      log('FAIL ' + describe(action) + ': ' + errorText(error).slice(0, 500));
+    }
+  }
+  return failures;
+}
+
+function describe(action: Action): string {
+  if (action.kind === 'run') return `run ${action.trigger} ${JSON.stringify(action.inputs)} (${action.reason})`;
+  if (action.kind === 'comment') return `comment ${action.target} #${action.number}`;
+  return `${action.kind} ${'reason' in action ? action.reason : ''}`;
+}
+
+/** Merge `.paseo/profiles.json` into the local Paseo daemon config by profile id. */
+export function syncProfiles(root: string, configPath: string) {
+  const profiles = JSON.parse(readFileSync(join(root, '.paseo/profiles.json'), 'utf8')) as { id: string }[];
+  if (!Array.isArray(profiles) || profiles.some(p => typeof p.id !== 'string')) throw new Error('.paseo/profiles.json must be an array of profiles with an id');
+  const config = JSON.parse(readFileSync(configPath, 'utf8')) as { daemon?: { agentProfiles?: { id: string }[] } };
+  const daemon = config.daemon ??= {};
+  const kept = (daemon.agentProfiles ?? []).filter(p => !profiles.some(n => n.id === p.id));
+  daemon.agentProfiles = [...kept, ...profiles];
+  writeFileSync(configPath, JSON.stringify(config, null, 2) + '\n');
+  return { updated: profiles.map(p => p.id), path: configPath, next: 'paseo reload' };
+}
+
+const USAGE = `factory COMMAND (run from the product root)
+
+  dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale (docs/factory.md)
+  status                 work items and factory pull requests as JSON
+  labels                 create or update the factory labels on GitHub
+  profiles [--config P]  merge .paseo/profiles.json into the Paseo daemon config (default ~/.paseo/config.json)`;
+
+export function main(argv = process.argv.slice(2)) {
+  const root = resolve('.');
+  const [command, ...rest] = argv;
+  try {
+    if (command === 'dispatch') {
+      const actions = plan(gather(root), readConfig(root));
+      if (rest.includes('--dry-run')) {
+        console.log(JSON.stringify(actions, null, 2));
+        return 0;
+      }
+      if (!actions.length) console.log('Nothing to do.');
+      return apply(root, actions, line => console.log(line)) ? 1 : 0;
+    }
+    if (command === 'status') {
+      const state = gather(root);
+      console.log(JSON.stringify({
+        issues: state.issues.map(i => ({ number: i.number, labels: i.labels })),
+        pulls: state.pulls.map(p => ({ number: p.number, issue: closedIssue(p.body), labels: p.labels, checks: p.checks, head: p.headSha.slice(0, 12) })),
+        plan: plan(state, readConfig(root)),
+      }, null, 2));
+      return 0;
+    }
+    if (command === 'labels') {
+      for (const [name, [color, description]] of Object.entries(LABEL_INFO)) {
+        gh(root, 'label', 'create', name, '--color', color, '--description', description, '--force');
+      }
+      console.log('Labels ready: ' + Object.keys(LABEL_INFO).join(', '));
+      return 0;
+    }
+    if (command === 'profiles') {
+      const at = rest.indexOf('--config');
+      const home = process.env.PASEO_HOME ?? join(homedir(), '.paseo');
+      console.log(JSON.stringify(syncProfiles(root, at >= 0 ? resolve(rest[at + 1]) : join(home, 'config.json'))));
+      return 0;
+    }
+    console.log(USAGE);
+    return command ? 1 : 0;
+  } catch (error) {
+    console.error('factory: ' + errorText(error).slice(0, 4000));
+    return 1;
+  }
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  process.exitCode = main();
+}

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test, afterEach } from 'node:test';
 import { mkdtempSync, rmSync, cpSync, readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, unlinkSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
+import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { git, metadata, saveMetadata, catalogOf } from '../template/.sdd/core.ts';
@@ -13,6 +13,7 @@ import { nextId } from '../template/.sdd/history.ts';
 import { parseReport, evaluate } from '../template/.sdd/evidence.ts';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const TEMPLATE = join(ROOT, 'template');
 const read = (path: string) => readFileSync(path, 'utf8');
 const roots: string[] = [];
 afterEach(() => {
@@ -23,6 +24,14 @@ function scratch() {
   const temp = mkdtempSync(join(tmpdir(), 'sdd-test-'));
   roots.push(temp);
   return temp;
+}
+function templatePaths(directory = TEMPLATE, prefix = ''): string[] {
+  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    return entry.isDirectory()
+      ? (entry.name === 'node_modules' ? [] : templatePaths(join(directory, entry.name), path))
+      : [path];
+  });
 }
 
 function install(target: string, command = 'init', bin = join(ROOT, 'bin/sdd.mjs')) {
@@ -80,18 +89,69 @@ function legacyRule(root: string, extra = '') {
 
 /* ---------- installation ---------- */
 
-test('install adds one skill for every harness, entry blocks and no active CI; repeat is a no-op', () => {
+test('install creates every managed role skill copy and user-owned templates; repeat is a no-op', () => {
   const root = scratch();
+  const paths = templatePaths();
   writeFileSync(join(root, 'AGENTS.md'), 'Existing product rules.\n');
   install(root);
   assert.match(read(join(root, 'AGENTS.md')), /Existing product rules[\s\S]*openspec\/specs/);
   assert.match(read(join(root, 'CLAUDE.md')), /@AGENTS\.md/);
-  assert.equal(read(join(root, '.claude/skills/sdd/SKILL.md')), read(join(root, '.agents/skills/sdd/SKILL.md')));
+  const manifest = JSON.parse(read(join(root, '.sdd/install-manifest.json')));
+  const skills = paths.filter(path => /^\.agents\/skills\/[^/]+\/SKILL\.md$/.test(path));
+  assert.ok(skills.length > 0, 'template should include role skills');
+  for (const path of skills) {
+    const claudePath = path.replace('.agents/skills/', '.claude/skills/');
+    assert.equal(read(join(root, claudePath)), read(join(root, path)));
+    assert.ok(manifest.files[path], path + ' should be managed');
+    assert.ok(manifest.files[claudePath], claudePath + ' should be managed');
+  }
+  const userOwned = paths.filter(path =>
+    path === '.sdd/factory.json' || path.startsWith('.paseo/triggers/') || path.startsWith('docs/'));
+  assert.ok(userOwned.length > 0, 'template should include user-owned factory or documentation files');
+  for (const path of userOwned) {
+    assert.equal(read(join(root, path)), read(join(TEMPLATE, path)));
+    assert.equal(manifest.files[path], undefined, path + ' should not be managed');
+  }
+  assert.match(read(join(root, '.gitignore')), /^\/\.paseo\/factory\/\.env$/m);
   for (const absent of ['.github/skills', '.github/workflows', '.sdd/trace.ts']) assert(!existsSync(join(root, absent)));
   assert.equal(JSON.parse(read(join(root, '.sdd/settings.json'))).version, 4);
   assert.match(install(root), /0 files written/);
   writeFileSync(join(root, '.sdd/sdd.ts'), read(join(root, '.sdd/sdd.ts')) + '\n// local edit\n');
   assert.throws(() => install(root, 'update'), /Existing file differs/);
+});
+
+test('user-owned files survive init and update; update recreates a deleted file', () => {
+  const root = scratch();
+  const rel = '.sdd/factory.json';
+  const source = join(TEMPLATE, rel);
+  assert.ok(existsSync(source), 'template should include .sdd/factory.json');
+  const original = read(source);
+  install(root);
+  const destination = join(root, rel);
+  const manifest = JSON.parse(read(join(root, '.sdd/install-manifest.json')));
+  assert.equal(manifest.files[rel], undefined);
+  writeFileSync(destination, '{"team":"local"}\n');
+  install(root, 'update');
+  install(root);
+  assert.equal(read(destination), '{"team":"local"}\n');
+  unlinkSync(destination);
+  install(root, 'update');
+  assert.equal(read(destination), original);
+});
+
+test('init skips .env files beside template examples', () => {
+  const templateRoot = join(ROOT, 'template');
+  const fixture = mkdtempSync(join(templateRoot, '.sdd-test-env-'));
+  const rel = relative(templateRoot, fixture).replaceAll('\\', '/');
+  try {
+    writeFileSync(join(fixture, '.env.example'), 'EXAMPLE=value\n');
+    writeFileSync(join(fixture, '.env'), 'LOCAL_SECRET=value\n');
+    const root = scratch();
+    install(root);
+    assert(!existsSync(join(root, rel, '.env')));
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
 });
 
 test('update migrates a real v0.3 installation and keeps user edits', () => {

@@ -1,0 +1,41 @@
+# Dispatcher tick every 10 minutes (or now: paseo hub run sdd-dispatch): polls GitHub and starts sdd-deliver / sdd-review runs (docs/factory.md).
+# Runs in the daemon's product clone, which it fast-forwards to origin/main first. Replace every REPLACE_* value.
+name: sdd-dispatch
+enabled: true
+on:
+  manual.run: {}
+  schedule.tick:
+    recurrence:
+      start: "2026-01-01T00:00:00"
+      rule: "FREQ=MINUTELY;INTERVAL=10"
+      timezone: UTC
+run:
+  target:
+    daemon: REPLACE_DAEMON
+    cwd: /workspace/REPLACE_REPOSITORY_NAME
+  agent:
+    provider: omp
+    model: openai-codex/gpt-6-luna
+    mode: full
+    thinkingOptionId: low
+  continuation:
+    mode: new
+  background: true
+  github:
+    connection: REPLACE_GITHUB_CONNECTION
+    repositories: [REPLACE_REPOSITORY]
+    permissions:
+      contents: write
+      pull_requests: write
+      issues: write
+      # Read CI results before merging; grant these two to the GitHub App (Checks, Commit statuses: read-only).
+      checks: read
+      statuses: read
+  max_runtime: 15m
+  idle_timeout: 10m
+  prompt: |
+    Run exactly these two commands in the current directory and nothing else:
+    1. git checkout -q main && git pull -q --ff-only origin main
+    2. node .sdd/factory.ts dispatch
+    Do not edit files, fix errors or retry. Call finish_execution with the output of command 2
+    (or the error of the command that failed) as the summary.
