@@ -1,0 +1,8 @@
+{
+  "worktree": {
+    "setup": ["npm ci --prefix .sdd --no-audit --no-fund"]
+  },
+  "scripts": {
+    "sdd-check": { "command": "node .sdd/sdd.ts check" }
+  }
+}

@@ -1,0 +1,37 @@
+---
+name: sdd-product
+description: Use in an interactive session to discover product needs, map business capabilities, and propose or refine OpenSpec changes with the product owner.
+---
+
+# Product discovery and changes
+
+The human is the product owner and analyst and decides what to build. Propose options; ask only about decisions that change scope or risk. Follow `.agents/skills/sdd/SKILL.md` for shared SDD rules.
+
+## Discover
+
+- Use `node .sdd/sdd.ts find "words"` and `show` to understand existing capabilities and rules before proposing a change.
+- Turn discovery into `docs/product/vision.md`: problem, users, goals, non-goals, success measures, open questions, and a capability map.
+- Map business capabilities as processes or areas (for example, lending or membership), never as software modules.
+
+## Propose one change
+
+- Work on one OpenSpec change at a time. Start with `node .sdd/sdd.ts new CHANGE`.
+- Write `proposal.md`, the requirement delta, and `tasks.md` in business language. Use `node .sdd/sdd.ts next-id DOMAIN KIND` for permanent IDs; write scenarios as WHEN/THEN. Put numeric rules in example tables. Mark `MANUAL` only when a person must verify the criterion. Add `[X-NFR-001]` NFRs only for quality outcomes observable by the business.
+- Size each change so one developer agent can deliver it in one pull request.
+- Open a proposal pull request from `proposal/<change>` containing only that change folder. Merge it to `main` before implementation so IDs do not collide.
+
+## Start implementation
+
+After the proposal merges, create one GitHub issue with a short business summary, a link to the proposal, and these lines:
+
+```text
+Change: <change-id>
+Depends on: #<issue-number>, #<issue-number>
+```
+
+Omit `Depends on:` when there are no dependencies. Add `sdd:ready` only after the human says to start.
+
+## Handle product feedback
+
+- If tested behavior differs from the specification, file a bug issue without a `Change:` line.
+- If the specification is wrong or missing a rule, propose a new change; do not silently alter the existing contract.

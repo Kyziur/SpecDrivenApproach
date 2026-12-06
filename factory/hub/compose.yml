@@ -1,0 +1,44 @@
+# Self-hosted Paseo Hub for the agent factory: one per machine, shared by every product's factory daemon.
+# Start: copy .env.example to .env, fill it, then `docker compose up -d` in this directory.
+# Dashboard: http://localhost:3000. Product daemons join the `sdd-factory` network and reach Hub at http://hub:3000.
+name: sdd-hub
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: paseo_hub
+      POSTGRES_USER: paseo
+      POSTGRES_PASSWORD: paseo
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U paseo -d paseo_hub"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes:
+      - hub-db:/var/lib/postgresql/data
+
+  hub:
+    image: ghcr.io/getpaseo/hub:${PASEO_HUB_VERSION:-latest}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://paseo:paseo@postgres:5432/paseo_hub
+      PORT: 3000
+    ports:
+      - "127.0.0.1:3000:3000"
+    networks:
+      default:
+      factory:
+        aliases: [hub]
+
+networks:
+  factory:
+    name: sdd-factory
+
+volumes:
+  hub-db:

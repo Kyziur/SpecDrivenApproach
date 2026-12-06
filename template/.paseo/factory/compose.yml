@@ -1,0 +1,33 @@
+# This product's factory daemon: a Paseo daemon with OMP and the product toolchain, driven by Paseo Hub triggers.
+# Requires the machine's Hub (SpecDrivenApproach factory/hub) to be running: it creates the `sdd-factory` network.
+# Start: copy .env.example to .env, fill it, then `docker compose up -d --build` in this directory.
+services:
+  daemon:
+    build: .
+    # Hub derives the daemon slug from the hostname when the daemon is enrolled.
+    hostname: ${COMPOSE_PROJECT_NAME:?set COMPOSE_PROJECT_NAME in .env}
+    restart: unless-stopped
+    environment:
+      PASEO_PASSWORD: ${PASEO_PASSWORD:?set PASEO_PASSWORD in .env}
+      # Paseo allows plain HTTP only for a loopback Hub, so the container forwards localhost:3000 to the Hub.
+      PASEO_HUB_URL: http://localhost:3000
+      HUB_UPSTREAM: hub:3000
+    ports:
+      # Add it as a host in the Paseo app: localhost:<port> with PASEO_PASSWORD.
+      - "127.0.0.1:${FACTORY_PORT:-6768}:6767"
+    volumes:
+      # Daemon state, worktrees, OMP config and agent logins.
+      - home:/home/paseo
+      # The product clone the triggers target: run.target.cwd = /workspace/<repository>.
+      - workspace:/workspace
+      # OMP settings of the factory's agents, applied at every start: edit, then `docker compose restart`.
+      - ./omp-settings.json:/usr/local/lib/sdd-factory/omp-settings.json:ro
+    networks: [sdd-factory]
+
+networks:
+  sdd-factory:
+    external: true
+
+volumes:
+  home:
+  workspace:

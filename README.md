@@ -1,4 +1,4 @@
-# SpecDrivenApproach — business-first SDD v0.4
+# SpecDrivenApproach — business-first SDD v0.5
 
 Let coding agents rebuild and evolve a product while the business stays under control.
 
@@ -15,7 +15,7 @@ node bin/sdd.mjs init /path/to/product      # from a checkout of this repository
 cd /path/to/product && npm ci --prefix .sdd
 ```
 
-Then set `test_command` in `.sdd/settings.json` so that it writes JUnit or TRX reports to `.sdd/results/`, run `node .sdd/sdd.ts validate`, and see [adoption](docs/adoption.md) for CI and existing products.
+`init` adds role skills for agent harnesses, factory files and documentation templates. User-owned factory and documentation files are created only when missing and are never overwritten; `.sdd/settings.json` retains its existing v3 migration. Then set `test_command` in `.sdd/settings.json` so that it writes JUnit or TRX reports to `.sdd/results/`, run `node .sdd/sdd.ts validate`, and see [adoption](docs/adoption.md) for CI and existing products.
 
 ## Work with an agent
 
@@ -29,6 +29,10 @@ Ask in plain language. The installed skill (`.agents/skills/sdd/SKILL.md`, copie
 | Planning only | A pull request containing just the change folder is a reviewable proposal |
 
 Rewrite example: delete `src/`, keep the acceptance tests, ask the agent to implement the product from the specification. `check` lists every failing criterion with its business rule; the agent works until it is green.
+
+## Agent factory
+
+The factory delivers OpenSpec changes as pull requests, with a different agent reviewing each change and a deterministic dispatcher managing GitHub state. [The agent factory guide](docs/factory.md) explains roles, work state and limits; [Set up the agent factory](docs/factory-setup.md) takes a product from a GitHub repository to a running factory in Docker.
 
 ## Commands
 

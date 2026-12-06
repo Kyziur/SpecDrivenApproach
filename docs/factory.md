@@ -1,0 +1,148 @@
+# Agent factory
+
+Agents deliver a product the way a development team does: a developer takes a ready work item, implements it with acceptance tests, opens a pull request, and another agent reviews it before it reaches the main branch. You act as product owner, analyst, architect and final tester: you decide what is built, the factory builds it, and you look at the result when you choose to.
+
+The factory adds no new source of truth. Requirements stay in `openspec/specs`, acceptance tests prove them, and `sdd check` / `sdd ci` remain the gate. GitHub issues, pull requests and labels hold the work state, so every agent is stateless and every step is visible on GitHub.
+
+## Roles
+
+| Role | Who | Skill | Output |
+| --- | --- | --- | --- |
+| Product owner, analyst | You with an interactive agent | `sdd-product` | Vision, capabilities, OpenSpec change proposals merged to `main`, one ready issue per change |
+| Architect | You with an interactive agent | `sdd-architecture` | `docs/architecture`, ADRs, acceptance-test driver and `test_command` (walking skeleton) |
+| Designer | You with an interactive agent (any design tool) | `sdd-design` | Screens named with AC IDs, snapshots in `docs/design` |
+| Developer | Factory agent (`sdd-deliver` trigger) | `sdd-deliver` | Pull request: code, acceptance tests, archived change, green `check` |
+| Reviewer | Factory agent (`sdd-review` trigger), a different model | `sdd-review` | Review comment with a verdict on the exact head commit |
+| Dispatcher | `node .sdd/factory.ts dispatch` on a schedule | — | Labels, runs, merges; deterministic, no model decisions |
+
+Requirements are written one change at a time on `main` (proposal pull requests), so requirement IDs never collide. Developers only implement changes that are already on `main`.
+
+## Work state on GitHub
+
+A **work item** is an issue. Its body names the change it delivers and what it waits for:
+
+```markdown
+Change: raise-loan-limit
+Depends on: #12, #14
+```
+
+A bug fix that restores specified behavior has no `Change:` line.
+
+| Label | Set by | Meaning |
+| --- | --- | --- |
+| `sdd:ready` | You | Start this issue when its dependencies are closed and a slot is free |
+| `sdd:in-progress` | Dispatcher | A developer run was started for the issue |
+| `sdd:factory` | Developer | Pull request made by the factory |
+| `sdd:approved` | Reviewer | The reviewer approved the current head commit |
+| `sdd:changes-requested` | Reviewer | The reviewer asked for changes on the current head commit |
+| `sdd:needs-human` | Any | The factory stopped; read the last comment. Remove the label to let it continue |
+
+The reviewer starts its comment with a marker for the commit it reviewed; a developer who answers a review without new commits (for example, to dispute a finding) starts its reply with a marker too:
+
+```markdown
+<!-- sdd-review sha=<full head sha> verdict=approve|changes -->
+<!-- sdd-fix for=<sha the review was about> -->
+```
+
+A pull request needs a review whenever its head commit has no marker, so new commits always get a new review and labels cannot go stale unnoticed. Only markers written by the pull request's author (the App's bot, `<slug>[bot]`, a login no person can register) or by a person listed in `humans` count.
+
+If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` with its approval: you perform the checks and merge.
+
+## Dispatcher
+
+`node .sdd/factory.ts dispatch` reads issues and factory pull requests with `gh`, decides, and acts. `--dry-run` prints the plan only. Each tick, in this order:
+
+1. **Request.** A comment from a person in `humans` containing `@sdd` that the factory has not answered yet starts a developer run on that pull request (also with `sdd:approved`).
+2. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
+3. **Merge.** An `approve` marker on the head commit, all checks passed and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`.
+4. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests the pull request gets `sdd:needs-human` instead.
+5. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human`.
+6. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
+
+Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a run that died without leaving its marker is retried in the next window.
+
+`node .sdd/factory.ts status` prints the work items and the plan without acting; `node .sdd/factory.ts labels` creates the labels.
+
+Settings live in `.sdd/factory.json`:
+
+```json
+{
+  "version": 1,
+  "max_parallel": 2,
+  "max_review_rounds": 3,
+  "stale_hours": 6,
+  "merge": "auto",
+  "humans": ["your-github-login"],
+  "triggers": { "deliver": "sdd-deliver", "review": "sdd-review" }
+}
+```
+
+## Runtime
+
+```text
+GitHub ◄── gh (GitHub App token per run) ──┐
+   ▲                                        │
+   │ polling (schedule.tick)                │
+Paseo Hub (self-hosted, Docker) ──► factory daemon (Docker: Paseo + OMP + product toolchain)
+   ▲                                        └─ worktree per run from /workspace/<repository>
+   └── you: dashboard, labels, reviews, tests of the result
+```
+
+- **Hub** runs once per machine: `factory/hub/compose.yml` in this repository (PostgreSQL, dashboard on `http://localhost:3000`).
+- **Factory daemon** runs once per product: `.paseo/factory/` in the product (Dockerfile with the product toolchain, compose file, `.env`). It joins the `sdd-factory` network and reaches Hub at `http://localhost:3000` through a local forward, because Paseo accepts plain HTTP only for a loopback Hub.
+- **Agents** run as the GitHub App bot with a short-lived token per run. The App needs contents, issues and pull requests (read and write) plus checks and commit statuses (read), and no workflow access, so agents cannot change CI.
+- **Polling** needs no public address. The dispatcher runs every two hours (`rule` in `.paseo/triggers/sdd-dispatch.yml`), so each step of a work item (start, review, merge) waits up to that long; `paseo hub run sdd-dispatch` runs a tick at once. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
+
+## Agent settings
+
+The factory's agents are OMP sessions started by the daemon. Their behavior comes from three places, all in the product repository:
+
+| What | Where | Applies to |
+| --- | --- | --- |
+| Model and thinking level of each role's main agent | `run.agent` in `.paseo/triggers/sdd-deliver.yml`, `sdd-review.yml`, `sdd-dispatch.yml` | One run of that trigger |
+| OMP settings: models of subagents and helpers, memory, retries, LSP | `.paseo/factory/omp-settings.json`, applied with `omp config set` at every daemon start | Every agent in this product's container only |
+| Instructions | `AGENTS.md`, `.agents/skills/` (and `.omp/agents/` for custom subagents, if you add any) | Every agent in the repository, also your interactive sessions |
+
+OMP settings live in the container on purpose, not in a project `.omp/config.yml`: that file would also change your own OMP sessions in the repository (and receive their `/model` changes when `modelRoleStorage` is `project`).
+
+Defaults in `omp-settings.json` and why:
+
+| Setting | Default | Reason |
+| --- | --- | --- |
+| `modelRoles` | `task`, `default`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` and `sonic` use `smol`, `task` uses `task`, `reviewer` uses `slow`; `vision` describes images (design snapshots) for text-only models. Without roles every subagent inherits its parent's model. |
+| `task.agentModelOverrides` | `security-reviewer`: GPT-6.2 Sol high | The only built-in subagent without a role. |
+| `task.maxRecursionDepth` | `1` | Subagents cannot start their own subagents; bounds cost. |
+| `task.enableEffort` | `true` | The agent gives each subagent `lo`, `med` or `hi` effort instead of the role's fixed level; a mechanical subtask does not run at `high`. |
+| `task.maxRuntimeMs` | `1800000` | A hung subagent is stopped after 30 minutes instead of holding the run until Hub's `max_runtime`. |
+| `gc.stale` | `true` | Prunes old sessions in the container (OMP keeps the newest 20 and the last 30 days); every run leaves one. |
+| `task.isolation.enabled` | `false` | The run already has its own worktree. |
+| `memory.backend`, `memories.enabled`, `autolearn.enabled` | off | What the factory learns belongs in the repository's skills and ADRs, reviewed like code, not in memory hidden in a container. |
+| `checkpoint.enabled` | `false` | Nobody rewinds an unattended run. |
+| `bash.gitGuard` | `false` | The guard protects a main checkout shared by concurrent agents; it would refuse the dispatcher's `git checkout main && git pull` in the container's clone, and every developer run has its own worktree anyway. |
+| `lsp.diagnosticsOnEdit` | `true` | Type errors right after each edit, once the product's language servers are in the Dockerfile. |
+| `retry.waitForUsageReset` | `false` | A run that hits a usage limit fails; the dispatcher retries after `stale_hours` instead of a run blocking until Hub's `max_runtime`. |
+| `codexResets.autoRedeem5h`, `autoRedeemWeekly` | `no` | An unattended run never spends your banked usage resets. |
+| `update.auto`, `startup.checkUpdate` | `false` | OMP is pinned in the image (`OMP_VERSION`); upgrade by rebuilding. |
+
+Keys are OMP setting names (`omp config list` in the container shows all of them with types and defaults); records such as `modelRoles` are set as a whole. Removing a key from the file does not reset it in the container. A wrong key or value stops the container with `omp-settings.json: cannot set …` in its log. Model selectors must be available to the account you signed in with (`paseo provider models omp`).
+
+## MCP servers
+
+MCP servers are configured per OMP installation, so the container and your computer each have their own:
+
+| Server | Your sessions (Windows) | Factory agents (container) |
+| --- | --- | --- |
+| Design tool (FigCraft) | `.omp/mcp.json` in the product, installed by SDD, starts `figcraft-cli mcp` confined to the repository. It takes precedence over a same-named server in your user `mcp.json`. Needs the FigCraft folder on `PATH` ([setup](factory-setup.md#what-you-need)). | The same entry: the image ships the Linux FigCraft CLI (`FIGCRAFT_VERSION` in the Dockerfile, checksum-verified), headless and confined to the run's worktree. Developers read exact layout, colors and text from the design source, export assets, and compare the built UI with a frame; reviewers check against the same source. |
+| Your own servers (e.g. Grafana) | User `~/.omp/agent/mcp.json`, unchanged. | Not available. The container has no Docker and none of your tokens, on purpose. If a product's agents need one, run it as a separate container on the `sdd-factory` network with an HTTP transport and add it with a `url` to the product's `.omp/mcp.json`; give it a token scoped to that product only. |
+
+The UI to implement lives in the repository, reviewed with the specification: the design source (`docs/design/<product>.figcraft`), one snapshot per screen (`docs/design/<capability>/<screen>.png`, readable without FigCraft, also on GitHub), shipped assets in the product's asset folder, and `figcraft.connect.json` at the root. See the skill `sdd-design`.
+
+## Set up
+
+Follow [Set up the agent factory](factory-setup.md): prerequisites, Hub, GitHub App, the product's daemon, logins, triggers, a first run, day-to-day operation and troubleshooting, step by step with a success signal for each step.
+
+## Limits
+
+- Agents run with full access inside the container. The container, its volumes and the App's repository list are the boundary; keep host secrets out of them.
+- The reviewer is a model too. Acceptance tests are the only mechanical proof; criteria marked `MANUAL` always wait for you.
+- Hub runs only while the machine is on. Moving the factory to a server changes nothing but the Hub origin.

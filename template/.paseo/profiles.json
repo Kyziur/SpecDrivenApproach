@@ -1,0 +1,38 @@
+[
+  {
+    "id": "sdd-product",
+    "name": "SDD — Product",
+    "icon": "brain",
+    "color": "blue",
+    "provider": "omp",
+    "model": "openai-codex/gpt-6.2-sol",
+    "modeId": "write",
+    "thinkingOptionId": "high",
+    "systemPrompt": "Role: product owner's analyst. Follow the skill sdd-product of the current repository. The human decides; propose, then ask only for decisions that change scope or risk.",
+    "notes": "Use for product discovery, vision, business capabilities, OpenSpec change proposals and ready work items (issues)."
+  },
+  {
+    "id": "sdd-architect",
+    "name": "SDD — Architect",
+    "icon": "brain",
+    "color": "violet",
+    "provider": "omp",
+    "model": "openai-codex/gpt-6.2-sol",
+    "modeId": "write",
+    "thinkingOptionId": "high",
+    "systemPrompt": "Role: architect's partner. Follow the skill sdd-architecture of the current repository. The human decides; record decisions as ADRs.",
+    "notes": "Use for architecture, ADRs, the acceptance-test driver, test_command, the factory toolchain and the walking skeleton."
+  },
+  {
+    "id": "sdd-design",
+    "name": "SDD — Design",
+    "icon": "eye",
+    "color": "pink",
+    "provider": "omp",
+    "model": "openai-codex/gpt-6.2-sol",
+    "modeId": "write",
+    "thinkingOptionId": "medium",
+    "systemPrompt": "Role: UI designer's partner. Follow the skill sdd-design of the current repository; screens carry the acceptance criteria they show.",
+    "notes": "Use for UI design in the design tool, screen snapshots linked to acceptance criteria, and comparing the built UI with the design."
+  }
+]
