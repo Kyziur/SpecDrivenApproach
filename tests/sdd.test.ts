@@ -11,6 +11,7 @@ import { find, show, validate } from '../template/.sdd/sdd.ts';
 import { parseSpec, buildCatalog, checkContinuity, sameRequirements } from '../template/.sdd/requirements.ts';
 import { nextId } from '../template/.sdd/history.ts';
 import { parseReport, evaluate } from '../template/.sdd/evidence.ts';
+import { parse as parseYaml } from 'yaml';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const TEMPLATE = join(ROOT, 'template');
@@ -104,6 +105,12 @@ test('install creates every managed role skill copy and user-owned templates; re
     assert.equal(read(join(root, claudePath)), read(join(root, path)));
     assert.ok(manifest.files[path], path + ' should be managed');
     assert.ok(manifest.files[claudePath], claudePath + ' should be managed');
+  }
+  // Harnesses load a skill only when its frontmatter is valid YAML with a name and description.
+  for (const path of skills) {
+    const frontmatter = parseYaml(read(join(root, path)).split(/^---$/m)[1]) as { name?: unknown; description?: unknown };
+    assert.equal(frontmatter.name, path.split('/')[2], path);
+    assert.equal(typeof frontmatter.description, 'string', path);
   }
   const userOwned = paths.filter(path =>
     path === '.sdd/factory.json' || path.startsWith('.paseo/triggers/') || path.startsWith('docs/'));
