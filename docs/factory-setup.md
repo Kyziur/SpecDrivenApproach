@@ -82,7 +82,7 @@ In `.env`:
 | `PASEO_PASSWORD` | A generated secret; protects the daemon API. |
 | `FACTORY_PORT` | Host port of this daemon, unique per product (default `6768`). |
 
-Add the tools the product's build and acceptance tests need to the marked section of `Dockerfile` (SDKs, browsers, services). Then:
+Add the tools the product's build and acceptance tests need to the marked section of `Dockerfile` (SDKs, browsers, services, and the language servers OMP uses for diagnostics after edits). Check `omp-settings.json`: the OMP settings of the factory's agents, applied at every start; its model selectors must exist for the provider you sign in with in step 5 ([agent settings](factory.md#agent-settings)). Then:
 
 ```console
 docker compose up -d --build
@@ -200,6 +200,7 @@ exit
 | Pause the factory | Set `enabled: false` in `.paseo/triggers/sdd-dispatch.yml`, push, deploy as in step 8. Or stop the daemon: `docker compose stop` in `.paseo/factory`. |
 | Change the cadence | Edit `rule:` in `sdd-dispatch.yml` (RFC 5545, e.g. `FREQ=HOURLY;INTERVAL=2`), push, deploy. |
 | Upgrade OMP or Paseo | Change `OMP_VERSION` / `PASEO_VERSION` in `Dockerfile`, `docker compose up -d --build`. Logins and clones live in volumes and stay. |
+| Change OMP settings of the agents | Edit `.paseo/factory/omp-settings.json`, then `docker compose restart` in `.paseo/factory`. The log shows `omp-settings.json: applied N settings`. |
 | Upgrade the Hub | Back up the `sdd-hub_hub-db` volume, then `docker compose pull && docker compose up -d` in `<sda>/factory/hub`. |
 | Add a product | Steps 1, 4–9 for that product with its own `COMPOSE_PROJECT_NAME` and `FACTORY_PORT`; in step 3 only add the repository to the App installation. |
 | Stop everything | `docker compose down` in each product's `.paseo/factory` and in `<sda>/factory/hub`. Add `-v` only to delete data: Hub accounts and triggers, agent logins, clones. |
@@ -214,6 +215,7 @@ exit
 | Dispatcher prints `checks unknown, nothing merges` | The App lacks Checks / Commit statuses read access, or the installation has not accepted it (step 3). |
 | `could not read Username for 'https://github.com'` in the container | Expected outside Hub runs: use your token as in steps 6 and 8. |
 | `ERR_MODULE_NOT_FOUND` for `yaml` in a run | `.sdd/node_modules` is missing in the worktree; keep `npm ci --prefix .sdd` in `worktree.setup` of `paseo.json`. |
+| Daemon restarts, log shows `omp-settings.json: cannot set <key>` | Unknown key or invalid value in `omp-settings.json`. List valid keys with their types: `docker run --rm --entrypoint omp <COMPOSE_PROJECT_NAME>-daemon config list`. Fix the file, then `docker compose restart`. |
 | An issue stays `sdd:in-progress` without a pull request | After `stale_hours` it gets `sdd:needs-human`; read the run in Hub → **Activity**, then remove the label and add `sdd:ready`. |
 
 ## Not verified

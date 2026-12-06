@@ -19,6 +19,7 @@ const USER_OWNED_PATHS = new Set([
   '.paseo/factory/Dockerfile',
   '.paseo/factory/compose.yml',
   '.paseo/factory/.env.example',
+  '.paseo/factory/omp-settings.json',
   '.paseo/profiles.json',
   'paseo.json',
   '.github/pull_request_template.md',

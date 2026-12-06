@@ -93,6 +93,36 @@ Paseo Hub (self-hosted, Docker) ──► factory daemon (Docker: Paseo + OMP + 
 - **Agents** run as the GitHub App bot with a short-lived token per run. The App needs contents, issues and pull requests (read and write) plus checks and commit statuses (read), and no workflow access, so agents cannot change CI.
 - **Polling** needs no public address. The dispatcher runs every two hours (`rule` in `.paseo/triggers/sdd-dispatch.yml`), so each step of a work item (start, review, merge) waits up to that long; `paseo hub run sdd-dispatch` runs a tick at once. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
 
+## Agent settings
+
+The factory's agents are OMP sessions started by the daemon. Their behavior comes from three places, all in the product repository:
+
+| What | Where | Applies to |
+| --- | --- | --- |
+| Model and thinking level of each role's main agent | `run.agent` in `.paseo/triggers/sdd-deliver.yml`, `sdd-review.yml`, `sdd-dispatch.yml` | One run of that trigger |
+| OMP settings: models of subagents and helpers, memory, retries, LSP | `.paseo/factory/omp-settings.json`, applied with `omp config set` at every daemon start | Every agent in this product's container only |
+| Instructions | `AGENTS.md`, `.agents/skills/` (and `.omp/agents/` for custom subagents, if you add any) | Every agent in the repository, also your interactive sessions |
+
+OMP settings live in the container on purpose, not in a project `.omp/config.yml`: that file would also change your own OMP sessions in the repository (and receive their `/model` changes when `modelRoleStorage` is `project`).
+
+Defaults in `omp-settings.json` and why:
+
+| Setting | Default | Reason |
+| --- | --- | --- |
+| `modelRoles` | `task`, `default`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` and `sonic` use `smol`, `task` uses `task`, `reviewer` uses `slow`; `vision` describes images (design snapshots) for text-only models. Without roles every subagent inherits its parent's model. |
+| `task.agentModelOverrides` | `security-reviewer`: GPT-6.2 Sol high | The only built-in subagent without a role. |
+| `task.maxRecursionDepth` | `1` | Subagents cannot start their own subagents; bounds cost. |
+| `task.isolation.enabled` | `false` | The run already has its own worktree. |
+| `memory.backend`, `memories.enabled`, `autolearn.enabled` | off | What the factory learns belongs in the repository's skills and ADRs, reviewed like code, not in memory hidden in a container. |
+| `checkpoint.enabled` | `false` | Nobody rewinds an unattended run. |
+| `bash.gitGuard` | `false` | The guard protects a main checkout shared by concurrent agents; it would refuse the dispatcher's `git checkout main && git pull` in the container's clone, and every developer run has its own worktree anyway. |
+| `lsp.diagnosticsOnEdit` | `true` | Type errors right after each edit, once the product's language servers are in the Dockerfile. |
+| `retry.waitForUsageReset` | `false` | A run that hits a usage limit fails; the dispatcher retries after `stale_hours` instead of a run blocking until Hub's `max_runtime`. |
+| `codexResets.autoRedeem5h`, `autoRedeemWeekly` | `no` | An unattended run never spends your banked usage resets. |
+| `update.auto`, `startup.checkUpdate` | `false` | OMP is pinned in the image (`OMP_VERSION`); upgrade by rebuilding. |
+
+Keys are OMP setting names (`omp config list` in the container shows all of them with types and defaults); records such as `modelRoles` are set as a whole. Removing a key from the file does not reset it in the container. A wrong key or value stops the container with `omp-settings.json: cannot set …` in its log. Model selectors must be available to the account you signed in with (`paseo provider models omp`).
+
 ## Set up
 
 Follow [Set up the agent factory](factory-setup.md): prerequisites, Hub, GitHub App, the product's daemon, logins, triggers, a first run, day-to-day operation and troubleshooting, step by step with a success signal for each step.

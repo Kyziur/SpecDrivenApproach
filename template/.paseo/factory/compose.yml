@@ -20,6 +20,8 @@ services:
       - home:/home/paseo
       # The product clone the triggers target: run.target.cwd = /workspace/<repository>.
       - workspace:/workspace
+      # OMP settings of the factory's agents, applied at every start: edit, then `docker compose restart`.
+      - ./omp-settings.json:/usr/local/lib/sdd-factory/omp-settings.json:ro
     networks: [sdd-factory]
 
 networks:

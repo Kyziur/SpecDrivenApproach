@@ -1,0 +1,27 @@
+{
+  "modelRoles": {
+    "default": "openai-codex/gpt-6-luna:high",
+    "task": "openai-codex/gpt-6-luna:high",
+    "smol": "openai-codex/gpt-6-luna:medium",
+    "tiny": "openai-codex/gpt-6-luna:low",
+    "commit": "openai-codex/gpt-6-luna:low",
+    "slow": "openai-codex/gpt-6.2-sol:high",
+    "vision": "openai-codex/gpt-6.1-terra:medium"
+  },
+  "task.agentModelOverrides": {
+    "security-reviewer": "openai-codex/gpt-6.2-sol:high"
+  },
+  "task.maxRecursionDepth": 1,
+  "task.isolation.enabled": false,
+  "memory.backend": "off",
+  "memories.enabled": false,
+  "autolearn.enabled": false,
+  "checkpoint.enabled": false,
+  "bash.gitGuard": false,
+  "lsp.diagnosticsOnEdit": true,
+  "retry.waitForUsageReset": false,
+  "codexResets.autoRedeem5h": "no",
+  "codexResets.autoRedeemWeekly": "no",
+  "update.auto": false,
+  "startup.checkUpdate": false
+}
