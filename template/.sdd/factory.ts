@@ -21,7 +21,12 @@ export type Config = {
 export type Comment = { id: string; author: string; body: string; createdAt: string };
 export type Checks = 'pass' | 'fail' | 'pending' | 'none';
 export type Pull = {
-  number: number; author: string; headSha: string; draft: boolean; mergeable: boolean;
+  number: number; author: string; headSha: string; draft: boolean;
+  /**
+   * GitHub's merge state against the base branch: `behind` only when branch protection requires up-to-date
+   * branches; `unknown` while GitHub is still computing it.
+   */
+  mergeable: 'clean' | 'conflict' | 'behind' | 'unknown';
   labels: string[]; body: string; comments: Comment[]; checks: Checks;
 };
 export type Issue = { number: number; labels: string[]; body: string; updatedAt: string };
@@ -114,14 +119,23 @@ export function plan(state: State, config: Config): Action[] {
         key: key('comment', pull.number, last.id), reason: `#${pull.number}: request from ${last.author}` });
       continue;
     }
+    // A head that cannot merge as it is (conflict, or behind a base that requires up-to-date branches) would be
+    // reviewed in vain: the developer rebases first, and the new head gets the review.
+    if (pull.mergeable === 'conflict' || pull.mergeable === 'behind') {
+      actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
+        key: key('rebase', pull.number, short(pull.headSha)), reason: `#${pull.number}: ${pull.mergeable === 'conflict' ? 'conflicts with' : 'is behind'} the base branch` });
+      continue;
+    }
     if (!head) {
       actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
         key: key('review', pull.number, short(pull.headSha)), reason: `#${pull.number}: head ${short(pull.headSha)} not reviewed` });
       continue;
     }
     if (head.verdict === 'approve') {
-      if (config.merge === 'auto' && pull.checks === 'pass' && pull.mergeable) {
+      if (config.merge === 'auto' && pull.checks === 'pass' && pull.mergeable === 'clean') {
         actions.push({ kind: 'merge', pr: pull.number, reason: `#${pull.number}: approved, checks passed` });
+        // The merge closes the issue; drop its work label so closed issues do not look busy.
+        if (issue) actions.push({ kind: 'label', target: 'issue', number: issue, add: [], remove: [LABELS.inProgress], reason: `#${issue}: delivered` });
       } else if (pull.checks === 'fail') {
         actions.push({ kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
           reason: `#${pull.number}: approved but checks failed` });
@@ -211,8 +225,9 @@ export function gather(cwd: string, now = new Date()): State {
     for (const i of list) issues.set(i.number, { number: i.number, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt });
   }
   const raw = JSON.parse(gh(cwd, 'pr', 'list', '--state', 'open', '--label', LABELS.factory, '--limit', '100',
-    '--json', 'number,author,headRefOid,isDraft,mergeable,labels,body')) as {
-    number: number; author: { login: string; is_bot?: boolean }; headRefOid: string; isDraft: boolean; mergeable: string;
+    '--json', 'number,author,headRefOid,isDraft,mergeable,mergeStateStatus,labels,body')) as {
+    number: number; author: { login: string; is_bot?: boolean }; headRefOid: string; isDraft: boolean;
+    mergeable: string; mergeStateStatus: string;
     labels: { name: string }[]; body: string;
   }[];
   const pulls: Pull[] = raw.map(p => {
@@ -238,7 +253,9 @@ export function gather(cwd: string, now = new Date()): State {
       console.error(`#${p.number}: checks unknown, nothing merges. Grant the GitHub App read access to Checks and Commit statuses, and request checks: read, statuses: read in the sdd-dispatch trigger.`);
     }
     return {
-      number: p.number, headSha: p.headRefOid, draft: p.isDraft, mergeable: p.mergeable === 'MERGEABLE',
+      number: p.number, headSha: p.headRefOid, draft: p.isDraft,
+      mergeable: p.mergeable === 'CONFLICTING' || p.mergeStateStatus === 'DIRTY' ? 'conflict'
+        : p.mergeStateStatus === 'BEHIND' ? 'behind' : p.mergeable === 'MERGEABLE' ? 'clean' : 'unknown',
       author: p.author.is_bot ? p.author.login.replace(/^app\//, '') + '[bot]' : p.author.login,
       labels: p.labels.map(l => l.name), body: p.body, checks,
       comments: pages.flat().map(c => ({ id: c.node_id, author: c.user?.login ?? '', body: c.body ?? '', createdAt: c.created_at })),

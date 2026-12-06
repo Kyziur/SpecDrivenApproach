@@ -23,9 +23,9 @@ You run unattended in a fresh worktree of the product, branched from `origin/mai
 
 ## Continue a pull request (pull request M)
 
-1. `gh pr checkout M`, then `gh pr view M --comments`. Feedback is the newest comment starting with `<!-- sdd-review sha=<head> verdict=changes -->`, plus every comment from a person containing `@sdd` that you have not answered yet.
+1. `gh pr checkout M`, `gh pr view M --comments` and `gh pr view M --json mergeable`. Feedback is the newest comment starting with `<!-- sdd-review sha=<head> verdict=changes -->`, plus every comment from a person containing `@sdd` that you have not answered yet. `CONFLICTING` means the run was started to bring the pull request up to date with `main` (step 3), possibly with no feedback at all.
 2. Handle each finding: fix it, or explain with evidence why it is wrong. A finding that disputes a business rule is a **Stop**, not a fix.
-3. When `main` moved: `git fetch origin && git rebase origin/main`; with a change in progress also `node .sdd/sdd.ts rebase CHANGE` as the sdd skill says. If it reports requirements changed on the base, **Stop**. Push with `git push --force-with-lease`.
+3. When `main` moved or the pull request conflicts: `git fetch origin && git rebase origin/main`; with a change in the pull request also `node .sdd/sdd.ts rebase CHANGE` as the sdd skill says (it reopens an archived change, so conflicts in `openspec/specs` are resolved by taking `main`'s version and finishing the change again). If it reports requirements changed on the base, **Stop**. Push with `git push --force-with-lease`.
 4. `check CHANGE` (or `check`) passes, the other checks pass; commit and push.
 5. Comment on the pull request. When you answered a review, the first line is `<!-- sdd-fix for=<sha the review was about> -->`; then one line per finding: what changed, or why not. Answer `@sdd` requests in the same comment.
 
