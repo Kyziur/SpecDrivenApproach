@@ -8,6 +8,18 @@ Plan about half an hour. Commands run in a terminal on your computer. Replace va
 node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))"
 ```
 
+## What the whole setup needs
+
+| Area | Requirement |
+| --- | --- |
+| Computer | Windows, macOS or Linux that can run Docker with Linux containers, kept on while the factory should work. Disk: about 1 GB for the Hub images, about 1.7 GB per product image plus its toolchain, and about 1 GB per product for agent sessions and worktrees. Memory, measured idle: about 300 MB for the Hub and 600 MB per product daemon; running agents and the product's tests and builds come on top. |
+| Software on the computer | Docker (Docker Desktop with WSL 2 on Windows), Git, Node.js 22.20 or newer, GitHub CLI, a checkout of SpecDrivenApproach. Optional: the Paseo app (role profiles, `sdd-tick` button, watching agents), FigCraft (UI design). |
+| GitHub | An account that owns or administers the product repositories: it creates the GitHub App, installs it on the repositories and sets branch protection. Private repositories work. |
+| Model provider | A subscription or API account for the models the agents use, signed in once per product container (default: OpenAI Codex through OMP). The factory's usage counts against it. |
+| Network | Outgoing HTTPS to GitHub, `ghcr.io` and `omp.sh` (images and tools while building), and the model provider. No incoming connections: the Hub polls GitHub. |
+
+Everything else (Paseo daemon, OMP, GitHub CLI and FigCraft inside the factory, Hub, PostgreSQL) runs in containers built or pulled by the setup.
+
 ## 1. Install the prerequisites
 
 - **Docker** with Linux containers. On Windows: Docker Desktop with the WSL 2 backend, and **Settings → General → Start Docker Desktop when you sign in**, so the factory comes back after a restart.

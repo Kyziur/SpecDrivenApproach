@@ -53,53 +53,62 @@ Add the tools the product's build and acceptance tests need to the marked sectio
 docker compose up -d --build
 ```
 
-The container is named `<COMPOSE_PROJECT_NAME>-daemon-1`; below it is `<container>`.
+The container is named `<COMPOSE_PROJECT_NAME>-daemon-1`. Set it and the repository name once in the terminal you use for the next steps; the commands below refer to them as `$C` and `$R`:
 
-**Success:** `docker compose ps` shows the daemon `healthy`, and `docker exec --user paseo <container> paseo provider ls` shows `omp` as `Enabled` (other providers are disabled on purpose).
+```console
+# PowerShell
+$C = "<COMPOSE_PROJECT_NAME>-daemon-1"; $R = "<repository>"
+# bash
+C="<COMPOSE_PROJECT_NAME>-daemon-1"; R="<repository>"
+```
+
+A new terminal needs them again.
+
+**Success:** `docker compose ps` shows the daemon `healthy`, and `docker exec --user paseo $C paseo provider ls` shows `omp` as `Enabled` (other providers are disabled on purpose).
 
 ## 4. Sign in inside the container
 
 **Model provider.** Open OMP in the container and sign in:
 
 ```console
-docker exec -it --user paseo <container> omp
+docker exec -it --user paseo $C omp
 ```
 
 Type `/login`, choose the provider (e.g. OpenAI Codex) and complete the sign-in in your browser. If the browser cannot return to `localhost` after the sign-in, copy the full address from its address bar and paste it into OMP. Leave with `/exit`. The login is stored in the container's `home` volume and survives restarts and rebuilds.
 
-**Success:** `docker exec --user paseo <container> paseo provider models omp` lists models.
+**Success:** `docker exec --user paseo $C paseo provider models omp` lists models.
 
 **Hub.** Enroll the daemon:
 
 ```console
-docker exec --user paseo <container> paseo hub login http://localhost:3000
+docker exec --user paseo $C paseo hub login http://localhost:3000
 ```
 
 Open the printed link while signed in to the Hub and approve within ten minutes (the command waits). Then:
 
 ```console
-docker exec --user paseo <container> paseo hub connect
-docker exec --user paseo <container> paseo hub permissions grant hub.execute
+docker exec --user paseo $C paseo hub connect
+docker exec --user paseo $C paseo hub permissions grant hub.execute
 ```
 
-**Success:** `docker exec --user paseo <container> paseo hub status` shows `connected` with `hub.execute`. Hub → **Daemons** lists the daemon; its slug is your `COMPOSE_PROJECT_NAME`.
+**Success:** `docker exec --user paseo $C paseo hub status` shows `connected` with `hub.execute`. Hub → **Daemons** lists the daemon; its slug is your `COMPOSE_PROJECT_NAME`.
 
 ## 5. Clone the product into the container
 
 The daemon has no GitHub credentials of its own; Hub lends the App's token to each run. Clone once with your token, which is passed to this one command and not stored:
 
 ```console
-docker exec --user paseo -e GH_TOKEN="$(gh auth token)" <container> gh repo clone <owner>/<repository> /workspace/<repository> -- -c core.autocrlf=false
-docker exec --user paseo -w /workspace/<repository> <container> npm ci --prefix .sdd
+docker exec --user paseo -e GH_TOKEN="$(gh auth token)" $C gh repo clone "<owner>/$R" "/workspace/$R" -- -c core.autocrlf=false
+docker exec --user paseo -w "/workspace/$R" $C npm ci --prefix .sdd
 ```
 
-**Success:** `docker exec --user paseo -w /workspace/<repository> <container> node .sdd/sdd.ts check` passes as in step 1.
+**Success:** `docker exec --user paseo -w "/workspace/$R" $C node .sdd/sdd.ts check` passes as in step 1.
 
 ## 6. Configure the factory in the repository
 
 On your computer, in the product:
 
-1. `.sdd/factory.json`: put your GitHub login into `humans` (only these people can steer the factory with `@sdd` comments). Adjust `max_parallel`, `max_review_rounds`, `stale_hours` and `merge` (`auto` merges approved pull requests with passing checks; `human` leaves merging to you). See [settings](factory.md#dispatcher).
+1. `.sdd/factory.json`: put your GitHub login into `humans`; check the other values. Each one is explained in [factory settings](factory.md#factory-settings).
 2. `.paseo/triggers/*.yml`: replace every `REPLACE_*` value:
 
    | Placeholder | Value |
@@ -121,7 +130,7 @@ On your computer, in the product:
 Open a shell in the container with your token for the pull only:
 
 ```console
-docker exec -it --user paseo -e GH_TOKEN="$(gh auth token)" -w /workspace/<repository> <container> bash
+docker exec -it --user paseo -e GH_TOKEN="$(gh auth token)" -w "/workspace/$R" $C bash
 ```
 
 *Container:*

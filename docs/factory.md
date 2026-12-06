@@ -79,6 +79,19 @@ Settings live in `.sdd/factory.json`:
 
 The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml` and `sdd-review.yml`.
 
+### Factory settings
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `version` | `1` | Format of the file. Leave it. |
+| `max_parallel` | `2` | Most issues of this product in progress (`sdd:in-progress`) at once. Further `sdd:ready` issues wait for a free slot. Reviews and fixes of open pull requests do not count. |
+| `max_review_rounds` | `3` | Change requests a pull request may receive. One more (the fourth by default) stops it with `sdd:needs-human` instead of another fix run. |
+| `stale_hours` | `6` | Hours an `sdd:in-progress` issue may go without an open factory pull request before it gets `sdd:needs-human`. Also the window after which a developer or reviewer run that ended without a result is started again. |
+| `merge` | `"auto"` | `"auto"`: the dispatcher squash-merges a pull request whose head commit is approved, whose checks passed and which does not conflict. `"human"`: approved pull requests wait for you to merge. |
+| `humans` | `[]` | GitHub logins of the people who steer the factory: only their `@sdd` comments start a developer run, and only their review markers count besides the factory's own. Put at least your login here. |
+
+Changes take effect at the next tick, once they are on `main`.
+
 ## Several products
 
 One Hub and one GitHub App serve every product on the machine; each product brings its own factory daemon:
