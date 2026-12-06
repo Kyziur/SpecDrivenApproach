@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/can1357/oh-my-pi/main/packages/coding-agent/src/config/mcp-schema.json",
+  "mcpServers": {
+    "figcraft": {
+      "type": "stdio",
+      "command": "C:\\Program Files\\ArtCraft\\FigCraft\\figcraft-cli.exe",
+      "args": ["mcp", "--automation-read-root", ".", "--automation-write-root", "."],
+      "platforms": ["win32"]
+    }
+  }
+}

@@ -12,6 +12,9 @@
     "security-reviewer": "openai-codex/gpt-6.2-sol:high"
   },
   "task.maxRecursionDepth": 1,
+  "task.enableEffort": true,
+  "task.maxRuntimeMs": 1800000,
+  "gc.stale": true,
   "task.isolation.enabled": false,
   "memory.backend": "off",
   "memories.enabled": false,

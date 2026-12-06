@@ -112,6 +112,9 @@ Defaults in `omp-settings.json` and why:
 | `modelRoles` | `task`, `default`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` and `sonic` use `smol`, `task` uses `task`, `reviewer` uses `slow`; `vision` describes images (design snapshots) for text-only models. Without roles every subagent inherits its parent's model. |
 | `task.agentModelOverrides` | `security-reviewer`: GPT-6.2 Sol high | The only built-in subagent without a role. |
 | `task.maxRecursionDepth` | `1` | Subagents cannot start their own subagents; bounds cost. |
+| `task.enableEffort` | `true` | The agent gives each subagent `lo`, `med` or `hi` effort instead of the role's fixed level; a mechanical subtask does not run at `high`. |
+| `task.maxRuntimeMs` | `1800000` | A hung subagent is stopped after 30 minutes instead of holding the run until Hub's `max_runtime`. |
+| `gc.stale` | `true` | Prunes old sessions in the container (OMP keeps the newest 20 and the last 30 days); every run leaves one. |
 | `task.isolation.enabled` | `false` | The run already has its own worktree. |
 | `memory.backend`, `memories.enabled`, `autolearn.enabled` | off | What the factory learns belongs in the repository's skills and ADRs, reviewed like code, not in memory hidden in a container. |
 | `checkpoint.enabled` | `false` | Nobody rewinds an unattended run. |
@@ -122,6 +125,17 @@ Defaults in `omp-settings.json` and why:
 | `update.auto`, `startup.checkUpdate` | `false` | OMP is pinned in the image (`OMP_VERSION`); upgrade by rebuilding. |
 
 Keys are OMP setting names (`omp config list` in the container shows all of them with types and defaults); records such as `modelRoles` are set as a whole. Removing a key from the file does not reset it in the container. A wrong key or value stops the container with `omp-settings.json: cannot set …` in its log. Model selectors must be available to the account you signed in with (`paseo provider models omp`).
+
+## MCP servers
+
+MCP servers are configured per OMP installation, so the container and your computer each have their own:
+
+| Server | Your sessions (Windows) | Factory agents (container) |
+| --- | --- | --- |
+| Design tool (FigCraft) | `.omp/mcp.json` in the product, installed by SDD: FigCraft's MCP server confined to the repository (`platforms: ["win32"]`). In the repository it takes precedence over a same-named server in your user `mcp.json`. | Not available: FigCraft runs only on Windows, and the skipped `platforms` entry keeps the container quiet. Agents build against the PNG snapshots in `docs/design` and describe them with the `vision` role. |
+| Your own servers (e.g. Grafana) | User `~/.omp/agent/mcp.json`, unchanged. | Not available. The container has no Docker and none of your tokens, on purpose. If a product's agents need one, run it as a separate container on the `sdd-factory` network with an HTTP transport and add it with a `url` to the product's `.omp/mcp.json` without `platforms`; give it a token scoped to that product only. |
+
+Design files live in the repository: the source (`docs/design/<product>.figcraft`), one snapshot per screen (`docs/design/<capability>/<screen>.png`), shipped assets in the product's asset folder, and `figcraft.connect.json` at the root. See the skill `sdd-design`.
 
 ## Set up
 
