@@ -8,6 +8,7 @@ Plan about an hour for the first product; most of it is one-time setup of the Hu
 
 - **Docker** with Linux containers (on Windows: Docker Desktop with the WSL 2 backend).
 - **Git**, **Node.js 22.20 or newer**, and the **GitHub CLI** signed in (`gh auth status` shows your account).
+- **FigCraft**, when the product's UI is designed in it: its folder on your `PATH`, so that `figcraft-cli --version` works in a new terminal (on Windows `C:\Program Files\ArtCraft\FigCraft`; restart OMP and Paseo afterwards). The factory image has its own copy.
 - A **GitHub repository** for the product. Private repositories work.
 - A **checkout of this repository** (SpecDrivenApproach), referred to below as `<sda>`.
 - An account for the model provider the agents use (the triggers default to OpenAI Codex models through OMP).
@@ -215,6 +216,7 @@ exit
 | Dispatcher prints `checks unknown, nothing merges` | The App lacks Checks / Commit statuses read access, or the installation has not accepted it (step 3). |
 | `could not read Username for 'https://github.com'` in the container | Expected outside Hub runs: use your token as in steps 6 and 8. |
 | `ERR_MODULE_NOT_FOUND` for `yaml` in a run | `.sdd/node_modules` is missing in the worktree; keep `npm ci --prefix .sdd` in `worktree.setup` of `paseo.json`. |
+| `MCP server "figcraft" failed to connect: … figcraft-cli: program not found` | On Windows the FigCraft folder is not on `PATH`, or OMP / the Paseo daemon started before it was added: restart them. In the container, rebuild the image. |
 | Daemon restarts, log shows `omp-settings.json: cannot set <key>` | Unknown key or invalid value in `omp-settings.json`. List valid keys with their types: `docker run --rm --entrypoint omp <COMPOSE_PROJECT_NAME>-daemon config list`. Fix the file, then `docker compose restart`. |
 | An issue stays `sdd:in-progress` without a pull request | After `stale_hours` it gets `sdd:needs-human`; read the run in Hub → **Activity**, then remove the label and add `sdd:ready`. |
 

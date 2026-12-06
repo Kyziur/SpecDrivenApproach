@@ -11,7 +11,7 @@ You run unattended in a fresh worktree of the product, branched from `origin/mai
 
 1. `gh issue view N --comments`. The `Change:` line names the OpenSpec change; no such line means a bug fix that restores specified behavior.
 2. `git switch -c sdd/N-<change or short slug>`.
-3. Understand before editing: `node .sdd/sdd.ts show CHANGE`, the deltas, the living specs they modify, the change's `design.md`, `docs/architecture/README.md`, the ADRs and design snapshots it references.
+3. Understand before editing: `node .sdd/sdd.ts show CHANGE`, the deltas, the living specs they modify, the change's `design.md`, `docs/architecture/README.md`, the ADRs and the design it references. For UI, open the design source from `docs/design/README.md` with the FigCraft MCP tools (`open_file`, `design_context`) and build from its exact values, not from the snapshot alone; export shipped assets with `export_assets`; before the pull request compare a capture of the built UI with the frame (`compare_design`) and attach the result to the pull request.
 4. Deliver with the sdd skill:
    - **Change:** acceptance tests named with the AC IDs first, then code. `node .sdd/sdd.ts check CHANGE` until it passes; tick `tasks.md`; `node .sdd/sdd.ts finish CHANGE`.
    - **Bug:** an acceptance test of the violated criterion fails first, then passes. `node .sdd/sdd.ts check` passes.
