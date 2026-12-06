@@ -1,0 +1,9 @@
+{
+  "version": 4,
+  "base_branch": "main",
+  "test_command": [],
+  "test_timeout_minutes": 30,
+  "acceptance_paths": [],
+  "require_all_criteria": false,
+  "frozen_acceptance": false
+}

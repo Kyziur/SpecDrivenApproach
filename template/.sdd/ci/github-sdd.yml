@@ -1,0 +1,39 @@
+# Copy to .github/workflows/sdd.yml after the SDD install is merged, then require the "sdd" check.
+# The SDD tool and its settings come from the base branch, so a pull request cannot weaken its own check.
+# Protect .github/workflows/ with CODEOWNERS: a pull request can edit workflow files.
+name: SDD
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
+permissions:
+  contents: read
+jobs:
+  sdd:
+    runs-on: ubuntu-latest
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - name: SDD tool and settings from the base branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.BASE_SHA }}
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: product
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.20.0'
+      - run: npm ci --ignore-scripts --prefix policy/.sdd
+      # Add whatever your acceptance tests need here: SDKs, dependency restore, services, starting the app.
+      - name: Business acceptance criteria and spec integrity
+        env:
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          args=(--root product --base "$BASE_SHA")
+          if [ "$DRAFT" = true ]; then args+=(--report-only); fi
+          node policy/.sdd/sdd.ts ci "${args[@]}"
