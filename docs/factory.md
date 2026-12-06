@@ -73,10 +73,24 @@ Settings live in `.sdd/factory.json`:
   "max_review_rounds": 3,
   "stale_hours": 6,
   "merge": "auto",
-  "humans": ["your-github-login"],
-  "triggers": { "deliver": "sdd-deliver", "review": "sdd-review" }
+  "humans": ["your-github-login"]
 }
 ```
+
+The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml` and `sdd-review.yml`.
+
+## Several products
+
+One Hub and one GitHub App serve every product on the machine; each product brings its own factory daemon:
+
+| Shared | Per product |
+| --- | --- |
+| Hub, its database and dashboard (`factory/hub`) | Daemon container from `.paseo/factory` with its own image (the product's toolchain), volumes, `COMPOSE_PROJECT_NAME`, `FACTORY_PORT` and daemon slug |
+| GitHub App installation: add each repository to it | Clone in its container, model login (`/login` once per container), `omp-settings.json` |
+| | Triggers named `sdd-<product>-deliver`, `-review`, `-dispatch`: Hub keeps one trigger per name in an organization, so equal names would overwrite each other's triggers on deploy |
+| | Labels, `factory.json` limits, dispatcher schedule |
+
+`max_parallel` applies per product; agents of all products run on the same computer at the same time.
 
 ## Runtime
 
@@ -92,7 +106,7 @@ Paseo Hub (self-hosted, Docker) ──► factory daemon (Docker: Paseo + OMP + 
 - **Hub** runs once per machine: `factory/hub/compose.yml` in this repository (PostgreSQL, dashboard on `http://localhost:3000`).
 - **Factory daemon** runs once per product: `.paseo/factory/` in the product (Dockerfile with the product toolchain, compose file, `.env`). It joins the `sdd-factory` network and reaches Hub at `http://localhost:3000` through a local forward, because Paseo accepts plain HTTP only for a loopback Hub.
 - **Agents** run as the GitHub App bot with a short-lived token per run. The App needs contents, issues and pull requests (read and write) plus checks and commit statuses (read), and no workflow access, so agents cannot change CI.
-- **Polling** needs no public address. The dispatcher runs every two hours (`rule` in `.paseo/triggers/sdd-dispatch.yml`), so each step of a work item (start, review, merge) waits up to that long; `paseo hub run sdd-dispatch` runs a tick at once. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
+- **Polling** needs no public address. The dispatcher runs every two hours (`rule` in `.paseo/triggers/sdd-dispatch.yml`), so each step of a work item (start, review, merge) waits up to that long; `node .sdd/factory.ts tick` (or the `sdd-tick` script in Paseo) runs a tick at once. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
 
 ## Agent settings
 

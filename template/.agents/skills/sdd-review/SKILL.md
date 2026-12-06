@@ -1,6 +1,6 @@
 ---
 name: sdd-review
-description: Reviewer role of the agent factory. Use when a factory run hands you a pull request to review: verify it against the business specification and its acceptance tests, and post one verdict for its exact head commit.
+description: Reviewer role of the agent factory. Use when a factory run hands you a pull request to review, to verify it against the business specification and its acceptance tests and post one verdict for its exact head commit.
 ---
 
 # Review a factory pull request

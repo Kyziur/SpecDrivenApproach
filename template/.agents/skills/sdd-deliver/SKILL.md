@@ -1,6 +1,6 @@
 ---
 name: sdd-deliver
-description: Developer role of the agent factory. Use when a factory run hands you an issue or a factory pull request: implement the OpenSpec change or fix with acceptance tests, open or update the pull request, answer review feedback. Builds on the sdd skill.
+description: Developer role of the agent factory. Use when a factory run hands you an issue or a factory pull request, to implement the OpenSpec change or fix with acceptance tests, open or update the pull request, and answer review feedback. Builds on the sdd skill.
 ---
 
 # Deliver a work item

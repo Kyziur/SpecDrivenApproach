@@ -1,6 +1,6 @@
 # Reviewer run: one factory pull request at its current head commit. Use a different model than the developer.
 # Started by the dispatcher (node .sdd/factory.ts dispatch). Replace every REPLACE_* value, then `paseo hub deploy`.
-name: sdd-review
+name: sdd-REPLACE_PRODUCT-review
 enabled: true
 on:
   manual.run: {}
