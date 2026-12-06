@@ -309,9 +309,25 @@ export function syncProfiles(root: string, configPath: string) {
   return { updated: profiles.map(p => p.id), path: configPath, next: 'paseo reload' };
 }
 
+/**
+ * Start the Hub's dispatcher trigger now, from the computer running the factory daemon (for example as a Paseo
+ * workspace script). Container, working directory and trigger name come from the files that define them.
+ */
+export function tick(root: string) {
+  const env = readFileSync(join(root, '.paseo/factory/.env'), 'utf8');
+  const project = env.match(/^COMPOSE_PROJECT_NAME=(.+)$/m)?.[1].trim();
+  if (!project) throw new Error('COMPOSE_PROJECT_NAME missing in .paseo/factory/.env');
+  const trigger = readFileSync(join(root, '.paseo/triggers/sdd-dispatch.yml'), 'utf8');
+  const name = trigger.match(/^name:\s*(\S+)/m)?.[1];
+  const cwd = trigger.match(/^\s+cwd:\s*(\S+)/m)?.[1];
+  if (!name || !cwd) throw new Error('name or run.target.cwd missing in .paseo/triggers/sdd-dispatch.yml');
+  return run('docker', ['exec', '--user', 'paseo', '-w', cwd, `${project}-daemon-1`, 'paseo', 'hub', 'run', name], root);
+}
+
 const USAGE = `factory COMMAND (run from the product root)
 
   dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale (docs/factory.md)
+  tick                   start the sdd-dispatch trigger in Hub now (on the computer running the factory daemon)
   status                 work items and factory pull requests as JSON
   labels                 create or update the factory labels on GitHub
   profiles [--config P]  merge .paseo/profiles.json into the Paseo daemon config (default ~/.paseo/config.json)`;
@@ -336,6 +352,10 @@ export function main(argv = process.argv.slice(2)) {
         pulls: state.pulls.map(p => ({ number: p.number, issue: closedIssue(p.body), labels: p.labels, checks: p.checks, head: p.headSha.slice(0, 12) })),
         plan: plan(state, readConfig(root)),
       }, null, 2));
+      return 0;
+    }
+    if (command === 'tick') {
+      process.stdout.write(tick(root));
       return 0;
     }
     if (command === 'labels') {

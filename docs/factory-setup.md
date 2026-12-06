@@ -198,6 +198,8 @@ exit
 
 | Task | How |
 | --- | --- |
+| After the computer starts | Nothing, if Docker Desktop starts at sign-in (**Settings → General → Start Docker Desktop when you sign in**): the Hub, PostgreSQL and every factory daemon use `restart: unless-stopped` and come back with Docker, and the daemon reconnects to Hub by itself. Hub runs one catch-up tick for a schedule missed while it was down. Check with `docker ps` and Hub → **Daemons**. |
+| Run a tick now | Paseo app → the product's workspace → **Scripts** → `sdd-tick` (from `paseo.json`), or `node .sdd/factory.ts tick` in the product. Both run `paseo hub run sdd-dispatch` in the product's container; Hub's dashboard has no run button for manual triggers. |
 | Pause the factory | Set `enabled: false` in `.paseo/triggers/sdd-dispatch.yml`, push, deploy as in step 8. Or stop the daemon: `docker compose stop` in `.paseo/factory`. |
 | Change the cadence | Edit `rule:` in `sdd-dispatch.yml` (RFC 5545, e.g. `FREQ=HOURLY;INTERVAL=2`), push, deploy. |
 | Upgrade OMP or Paseo | Change `OMP_VERSION` / `PASEO_VERSION` in `Dockerfile`, `docker compose up -d --build`. Logins and clones live in volumes and stay. |

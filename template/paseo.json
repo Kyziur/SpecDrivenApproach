@@ -3,6 +3,7 @@
     "setup": ["npm ci --prefix .sdd --no-audit --no-fund"]
   },
   "scripts": {
-    "sdd-check": { "command": "node .sdd/sdd.ts check" }
+    "sdd-check": { "command": "node .sdd/sdd.ts check" },
+    "sdd-tick": { "command": "node .sdd/factory.ts tick" }
   }
 }
