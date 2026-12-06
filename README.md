@@ -32,7 +32,7 @@ Rewrite example: delete `src/`, keep the acceptance tests, ask the agent to impl
 
 ## Agent factory
 
-The factory delivers OpenSpec changes as pull requests, with a different agent reviewing each change and a deterministic dispatcher managing GitHub state. See [the agent factory guide](docs/factory.md) for roles, setup and limits.
+The factory delivers OpenSpec changes as pull requests, with a different agent reviewing each change and a deterministic dispatcher managing GitHub state. [The agent factory guide](docs/factory.md) explains roles, work state and limits; [Set up the agent factory](docs/factory-setup.md) takes a product from a GitHub repository to a running factory in Docker.
 
 ## Commands
 

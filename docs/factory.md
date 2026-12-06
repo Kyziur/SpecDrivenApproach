@@ -95,18 +95,7 @@ Paseo Hub (self-hosted, Docker) ──► factory daemon (Docker: Paseo + OMP + 
 
 ## Set up
 
-Commands marked *container* run as `docker exec --user paseo -w /workspace/<repository> <container> …`.
-
-1. **Hub.** In `factory/hub` of this repository: copy `.env.example` to `.env`, set the bootstrap owner, `docker compose up -d`, sign in at `http://localhost:3000` and change the password.
-2. **GitHub App.** Hub → **Apps → GitHub**: create the App. In its GitHub settings add the repository permissions **Checks** and **Commit statuses** (read-only); without them the dispatcher cannot see CI results and never merges. Then **Connect GitHub** in Hub and install the App on the product repository only. The connection slug (for example `<account>-github`) is listed under **Integrations**; it is not the App's name.
-3. **Factory daemon.** In the product's `.paseo/factory`: copy `.env.example` to `.env`, set `COMPOSE_PROJECT_NAME` (also the daemon's hostname, from which Hub derives its slug), `PASEO_PASSWORD` and `FACTORY_PORT`; add the product toolchain to the Dockerfile; `docker compose up -d --build`.
-4. **Logins.** `docker exec -it --user paseo <container> omp`, then `/login` for the model providers. *Container:* `paseo hub login http://localhost:3000` and approve the printed link within ten minutes, then `paseo hub connect` and `paseo hub permissions grant hub.execute`.
-5. **Product clone.** The daemon has no GitHub credentials of its own; Hub lends the App's token to each run. Clone once with yours, which is not stored: `docker exec --user paseo -e GH_TOKEN="$(gh auth token)" <container> gh repo clone <owner>/<repository> /workspace/<repository> -- -c core.autocrlf=false`, then *container:* `npm ci --prefix .sdd`. The dispatcher fast-forwards this clone on every tick.
-6. **Settings.** Put your GitHub login into `humans` in `.sdd/factory.json`; replace the `REPLACE_*` values in `.paseo/triggers/*.yml` (daemon slug, connection slug, repository); commit and push to `main`.
-7. **GitHub.** `node .sdd/factory.ts labels`; copy `.sdd/ci/github-sdd.yml` to `.github/workflows/sdd.yml`; protect `main` (required `sdd` check, up-to-date branches, CODEOWNERS for `.github/`, `.sdd/`, `.paseo/`).
-8. **Triggers.** *Container*, again with `-e GH_TOKEN="$(gh auth token)"`: `git -c credential.helper='!gh auth git-credential' pull`, then without it `paseo hub deploy --dry-run` and `paseo hub deploy`. Hub validates the agent settings against the daemon, but the GitHub connection only when a run starts. `paseo hub run sdd-dispatch` runs a tick now.
-
-Work then flows by itself: label an issue `sdd:ready` and watch Hub → **Activity**, the pull requests, and the `sdd:needs-human` label.
+Follow [Set up the agent factory](factory-setup.md): prerequisites, Hub, GitHub App, the product's daemon, logins, triggers, a first run, day-to-day operation and troubleshooting, step by step with a success signal for each step.
 
 ## Limits
 
