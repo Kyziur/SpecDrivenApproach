@@ -24,3 +24,22 @@ Tool tests prove the CLI's contract, not agent behavior. Run this on a disposabl
 ## Record per run
 
 Harness, model, version, case, final Git state, pass/fail, spec files read and unrelated ones, input/output/cached tokens, wall time, `check` invocations, criteria missed (human review), review iterations, CI result. Report medians and ranges. Publish no token or quality claim before runs exist.
+
+## Agent factory scenarios
+
+Run on the private sandbox `Kyziur/sdd-factory-sandbox` (library example) with a self-hosted Hub and one factory daemon in Docker, on 2026-12-06. Developer: `openai-codex/gpt-6-luna:high`; reviewer: `openai-codex/gpt-6.2-sol:high`; ticks started by hand with `paseo hub run sdd-dispatch`.
+
+| Scenario | How it was provoked | Observed |
+| --- | --- | --- |
+| Ready issue to merged pull request | Issue #1, `Change: raise-loan-limit` | PR #2 by the App's bot, green `sdd` check, approve marker on the head, squash-merged; issue closed, living spec updated |
+| Two issues in parallel, dependency waits | Issues #3, #4 ready; #5 `Depends on: #3`; `max_parallel: 2` | #3 and #4 started in one tick; #5 started only in the tick after #3 closed |
+| Review requests changes (person) | `changes` marker from the product owner on PR #6 | Developer pushed a fix with an `sdd-fix` answer; the new head was reviewed and approved |
+| Review requests changes (agent), several rounds | Reviewer on PR #8 found a missing suspension operation, then unhandled delivery failures | Two fix rounds, approved on the third head |
+| `@sdd` request without code change | Product owner asked for a description update on PR #7 | Developer updated the description and answered; the unchanged head then got its first review |
+| Example table in a scenario | NOTIFY-AC-002 with five rows | Test read `.sdd/examples.json`; reviewer confirmed all rows |
+| `MANUAL` criterion | NOTIFY-AC-004 in `suspension-notice` | Reviewer approved and added `sdd:needs-human`; the dispatcher left PR #8 for the product owner |
+| Two approved pull requests merged in one tick | PRs #6 and #7 edited the same source and test files | Git merged both without conflict; `check` on `main` passed 6/6 |
+
+Covered by `tests/factory.test.ts` only, not provoked live: conflicting or behind pull requests (rebase run), more than `max_review_rounds` change requests, approved with failing checks, stale in-progress issues.
+
+Findings fixed after the run: merged issues kept `sdd:in-progress`; conflicting pull requests and pull requests behind a protected base were neither reviewed usefully nor merged and waited forever. Observed limit: the reviewer checks the head against its fork point, so two pull requests that merge cleanly in Git can still break each other's behavior; require up-to-date branches in branch protection to rule this out (the dispatcher then rebases them).

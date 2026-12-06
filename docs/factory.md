@@ -53,11 +53,12 @@ If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` wi
 `node .sdd/factory.ts dispatch` reads issues and factory pull requests with `gh`, decides, and acts. `--dry-run` prints the plan only. Each tick, in this order:
 
 1. **Request.** A comment from a person in `humans` containing `@sdd` that the factory has not answered yet starts a developer run on that pull request (also with `sdd:approved`).
-2. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
-3. **Merge.** An `approve` marker on the head commit, all checks passed and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`.
-4. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests the pull request gets `sdd:needs-human` instead.
-5. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human`.
-6. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
+2. **Conflict.** A factory pull request that conflicts with `main`, or is behind it while branch protection requires up-to-date branches, gets a developer run to rebase it, before any review or merge; the rebased head then gets a new review.
+3. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
+4. **Merge.** An `approve` marker on the head commit, all checks passed, no conflict and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`.
+5. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests the pull request gets `sdd:needs-human` instead.
+6. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human`.
+7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
 
 Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a run that died without leaving its marker is retried in the next window.
 
