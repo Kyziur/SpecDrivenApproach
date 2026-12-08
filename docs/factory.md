@@ -57,7 +57,7 @@ If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` wi
 3. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
 4. **Merge.** An `approve` marker on the head commit, all checks passed, no conflict and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`.
 5. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests the pull request gets `sdd:needs-human` instead.
-6. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human`.
+6. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human` instead of `sdd:in-progress` and frees its slot; remove `sdd:needs-human` and add `sdd:ready` to start it again.
 7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
 
 Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a run that died without leaving its marker is retried in the next window.
@@ -86,7 +86,7 @@ The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml` an
 | `version` | `1` | Format of the file. Leave it. |
 | `max_parallel` | `2` | Most issues of this product in progress (`sdd:in-progress`) at once. Further `sdd:ready` issues wait for a free slot. Reviews and fixes of open pull requests do not count. |
 | `max_review_rounds` | `3` | Change requests a pull request may receive. One more (the fourth by default) stops it with `sdd:needs-human` instead of another fix run. |
-| `stale_hours` | `6` | Hours an `sdd:in-progress` issue may go without an open factory pull request before it gets `sdd:needs-human`. Also the window after which a developer or reviewer run that ended without a result is started again. |
+| `stale_hours` | `6` | Hours an `sdd:in-progress` issue may go without an open factory pull request before the dispatcher hands it back to you (`sdd:needs-human`, slot freed). For open pull requests it is also the window after which a review, fix or rebase run that ended without a result is started again; an issue without a pull request is not retried automatically. |
 | `merge` | `"auto"` | `"auto"`: the dispatcher squash-merges a pull request whose head commit is approved, whose checks passed and which does not conflict. `"human"`: approved pull requests wait for you to merge. |
 | `humans` | `[]` | GitHub logins of the people who steer the factory: only their `@sdd` comments start a developer run, and only their review markers count besides the factory's own. Put at least your login here. |
 

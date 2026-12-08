@@ -91,7 +91,7 @@ docker exec --user paseo $C paseo hub connect
 docker exec --user paseo $C paseo hub permissions grant hub.execute
 ```
 
-**Success:** `docker exec --user paseo $C paseo hub status` shows `connected` with `hub.execute`. Hub → **Daemons** lists the daemon; its slug is your `COMPOSE_PROJECT_NAME`.
+**Success:** `docker exec --user paseo $C paseo hub status` shows `connected` with `hub.execute`. Hub → **Daemons** lists the daemon with its **slug**: normally your `COMPOSE_PROJECT_NAME`, but Hub adds a suffix when that slug is already taken (for example by an earlier registration of the same product). Use the slug shown there.
 
 ## 5. Clone the product into the container
 
@@ -114,7 +114,7 @@ On your computer, in the product:
    | Placeholder | Value |
    | --- | --- |
    | `REPLACE_PRODUCT` | Short lowercase product name, unique on this Hub, e.g. `imager`: triggers become `sdd-imager-deliver`, `sdd-imager-review`, `sdd-imager-dispatch` |
-   | `REPLACE_DAEMON` | Daemon slug from step 4 |
+   | `REPLACE_DAEMON` | Daemon slug as shown in Hub → **Daemons** (step 4) |
    | `REPLACE_REPOSITORY_NAME` | Repository name, e.g. `my-product` (the clone is `/workspace/<name>`) |
    | `REPLACE_REPOSITORY` | `<owner>/<repository>` |
    | `REPLACE_GITHUB_CONNECTION` | Connection slug from Hub → **Integrations** |
@@ -123,7 +123,7 @@ On your computer, in the product:
 3. Create the labels: `node .sdd/factory.ts labels`.
 4. Commit and push to `main`.
 5. Recommended: protect `main` (**Settings → Branches** or **Rules**): require the `sdd` check and up-to-date branches; add CODEOWNERS for `.github/`, `.sdd/` and `.paseo/`. On a private repository of a free personal account GitHub may not offer branch protection; the factory then still merges only approved pull requests with passing checks, but people with push access are not restricted.
-6. If the repository uses Dependabot for npm, add an `ignore` for the `/.sdd` directory: those files are updated by `sdd update` (see [Operate](#operate)).
+6. If the repository uses Dependabot for npm, keep `.sdd` out of it: `sdd update` owns `.sdd/package.json` and its lockfile, and an update fails with `Existing file differs` once Dependabot changed them. List only the product's own manifest directories in `directory` / `directories` of `.github/dependabot.yml`; when they use a glob that matches `.sdd`, add `exclude-paths: [".sdd/**"]` to that update entry.
 
 ## 7. Deploy the triggers
 
@@ -166,14 +166,14 @@ exit
 
 ## Optional
 
-- **Run ticks from the Paseo app:** add the product's checkout as a project in Paseo; its workspace then lists the `sdd-tick` script from `paseo.json`.
+- **Run ticks from the Paseo app:** add the checkout you configured above (the one with `.paseo/factory/.env`) as a project in Paseo and use its **project directory** workspace; it lists the `sdd-tick` script from `paseo.json`. A new worktree workspace also lists the script, but it fails there: `.env` is not in Git, and `tick` reads the container name from it.
 - **See the factory's agents in the Paseo app:** add a host `localhost:<FACTORY_PORT>` with `PASEO_PASSWORD`.
 
 ## Operate
 
 | Task | How |
 | --- | --- |
-| Run a tick now | Paseo app → the product's workspace → **Scripts** → `sdd-tick`, or `node .sdd/factory.ts tick` in the product. Both start the product's dispatch trigger in its container; Hub's dashboard has no run button for manual triggers. |
+| Run a tick now | Paseo app → the product's project directory workspace → **Scripts** → `sdd-tick`, or `node .sdd/factory.ts tick` in the product. Both start the product's dispatch trigger in its container; Hub's dashboard has no run button for manual triggers. |
 | Pause the factory | Set `enabled: false` in `.paseo/triggers/sdd-dispatch.yml`, push, deploy as in step 7. Or stop the daemon: `docker compose stop` in `.paseo/factory`. |
 | Change the cadence | Edit `rule:` in `sdd-dispatch.yml` (RFC 5545, e.g. `FREQ=HOURLY;INTERVAL=2`), push, deploy. |
 | Update SDD (and OpenSpec) | Pull or check out a newer release in `<sda>`, then in the product `node <sda>/bin/sdd.mjs update .`, `npm ci --prefix .sdd`, `node .sdd/sdd.ts validate` and `check`, and merge it as a pull request. Factory worktrees install the new version by themselves. |
@@ -193,7 +193,7 @@ exit
 | `MCP server "figcraft" failed to connect` in a factory run | Rebuild the image (`docker compose up -d --build`). |
 | `still has REPLACE_* placeholders` from `factory.ts` | Step 6 was skipped for a trigger file. |
 | Daemon restarts, log shows `omp-settings.json: cannot set <key>` | Unknown key or invalid value in `omp-settings.json`. List valid keys with their types: `docker run --rm --entrypoint omp <COMPOSE_PROJECT_NAME>-daemon config list`. Fix the file, then `docker compose restart`. |
-| An issue stays `sdd:in-progress` without a pull request | After `stale_hours` it gets `sdd:needs-human`; read the run in Hub → **Activity**, then remove the label and add `sdd:ready`. |
+| An issue got `sdd:needs-human` without a pull request | The developer run ended without one and is not retried. Read the run in Hub → **Activity**, fix the cause, then remove `sdd:needs-human` and add `sdd:ready`. An issue stopped by SDD 0.5.0 also kept `sdd:in-progress`: remove that label too. |
 
 ## Not verified
 

@@ -16,7 +16,7 @@ node -e "console.log(require('crypto').randomBytes(18).toString('base64url'))"
 | Software on the computer | Docker (Docker Desktop with WSL 2 on Windows), Git, Node.js 22.20 or newer, GitHub CLI, a checkout of SpecDrivenApproach. Optional: the Paseo app (role profiles, `sdd-tick` button, watching agents), FigCraft (UI design). |
 | GitHub | An account that owns or administers the product repositories: it creates the GitHub App, installs it on the repositories and sets branch protection. Private repositories work. |
 | Model provider | A subscription or API account for the models the agents use, signed in once per product container (default: OpenAI Codex through OMP). The factory's usage counts against it. |
-| Network | Outgoing HTTPS to GitHub, `ghcr.io` and `omp.sh` (images and tools while building), and the model provider. No incoming connections: the Hub polls GitHub. |
+| Network | Outgoing HTTPS only, no incoming connections (the Hub polls GitHub): GitHub (`github.com`, `api.github.com` and its release and package downloads), container registries (`ghcr.io`, Docker Hub for `postgres`), `registry.npmjs.org` (SDD packages), `deb.debian.org` and `cli.github.com` (packages in the factory image), `omp.sh` and `build.stencil.so` (OMP), and the model provider. With an allowlist, also allow the download hosts these redirect to. |
 
 Everything else (Paseo daemon, OMP, GitHub CLI and FigCraft inside the factory, Hub, PostgreSQL) runs in containers built or pulled by the setup.
 
@@ -74,7 +74,8 @@ paseo reload
 | --- | --- |
 | After the computer starts | Nothing, if Docker Desktop starts at sign-in: the Hub, PostgreSQL and every factory daemon use `restart: unless-stopped` and come back with Docker, and daemons reconnect to Hub by themselves. Hub runs one catch-up tick for a schedule missed while it was down. Check with `docker ps` and Hub → **Daemons**. |
 | Upgrade the Hub | Back up the `sdd-hub_hub-db` volume, then `docker compose pull && docker compose up -d` in `<sda>/factory/hub`. |
-| Stop the Hub | `docker compose down` in `<sda>/factory/hub`. Add `-v` only to delete its data: accounts, App credentials, triggers and run history. |
+| Stop the Hub | `docker compose stop` in `<sda>/factory/hub`; `docker compose start` brings it back. |
+| Remove the Hub | Stop every product's daemon first (`docker compose down` in its `.paseo/factory`), because they are attached to the Hub's `sdd-factory` network, then `docker compose down` in `<sda>/factory/hub`. Add `-v` only to delete its data: accounts, App credentials, triggers and run history. |
 
 ## Troubleshooting
 
