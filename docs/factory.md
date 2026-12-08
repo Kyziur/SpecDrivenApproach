@@ -57,7 +57,7 @@ If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` wi
 3. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
 4. **Merge.** An `approve` marker on the head commit, all checks passed, no conflict and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`.
 5. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests the pull request gets `sdd:needs-human` instead.
-6. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human`.
+6. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human` instead of `sdd:in-progress` and frees its slot; remove `sdd:needs-human` and add `sdd:ready` to start it again.
 7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
 
 Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a run that died without leaving its marker is retried in the next window.
@@ -78,6 +78,19 @@ Settings live in `.sdd/factory.json`:
 ```
 
 The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml` and `sdd-review.yml`.
+
+### Factory settings
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `version` | `1` | Format of the file. Leave it. |
+| `max_parallel` | `2` | Most issues of this product in progress (`sdd:in-progress`) at once. Further `sdd:ready` issues wait for a free slot. Reviews and fixes of open pull requests do not count. |
+| `max_review_rounds` | `3` | Change requests a pull request may receive. One more (the fourth by default) stops it with `sdd:needs-human` instead of another fix run. |
+| `stale_hours` | `6` | Hours an `sdd:in-progress` issue may go without an open factory pull request before the dispatcher hands it back to you (`sdd:needs-human`, slot freed). For open pull requests it is also the window after which a review, fix or rebase run that ended without a result is started again; an issue without a pull request is not retried automatically. |
+| `merge` | `"auto"` | `"auto"`: the dispatcher squash-merges a pull request whose head commit is approved, whose checks passed and which does not conflict. `"human"`: approved pull requests wait for you to merge. |
+| `humans` | `[]` | GitHub logins of the people who steer the factory: only their `@sdd` comments start a developer run, and only their review markers count besides the factory's own. Put at least your login here. |
+
+Changes take effect at the next tick, once they are on `main`.
 
 ## Several products
 
@@ -147,14 +160,17 @@ MCP servers are configured per OMP installation, so the container and your compu
 
 | Server | Your sessions (Windows) | Factory agents (container) |
 | --- | --- | --- |
-| Design tool (FigCraft) | `.omp/mcp.json` in the product, installed by SDD, starts `figcraft-cli mcp` confined to the repository. It takes precedence over a same-named server in your user `mcp.json`. Needs the FigCraft folder on `PATH` ([setup](factory-setup.md#what-you-need)). | The same entry: the image ships the Linux FigCraft CLI (`FIGCRAFT_VERSION` in the Dockerfile, checksum-verified), headless and confined to the run's worktree. Developers read exact layout, colors and text from the design source, export assets, and compare the built UI with a frame; reviewers check against the same source. |
+| Design tool (FigCraft) | `.omp/mcp.json` in the product, installed by SDD, starts `figcraft-cli mcp` confined to the repository. It takes precedence over a same-named server in your user `mcp.json`. Needs the FigCraft folder on `PATH` ([setup](factory-setup-computer.md#1-install-the-prerequisites)). | The same entry: the image ships the Linux FigCraft CLI (`FIGCRAFT_VERSION` in the Dockerfile, checksum-verified), headless and confined to the run's worktree. Developers read exact layout, colors and text from the design source, export assets, and compare the built UI with a frame; reviewers check against the same source. |
 | Your own servers (e.g. Grafana) | User `~/.omp/agent/mcp.json`, unchanged. | Not available. The container has no Docker and none of your tokens, on purpose. If a product's agents need one, run it as a separate container on the `sdd-factory` network with an HTTP transport and add it with a `url` to the product's `.omp/mcp.json`; give it a token scoped to that product only. |
 
 The UI to implement lives in the repository, reviewed with the specification: the design source (`docs/design/<product>.figcraft`), one snapshot per screen (`docs/design/<capability>/<screen>.png`, readable without FigCraft, also on GitHub), shipped assets in the product's asset folder, and `figcraft.connect.json` at the root. See the skill `sdd-design`.
 
 ## Set up
 
-Follow [Set up the agent factory](factory-setup.md): prerequisites, Hub, GitHub App, the product's daemon, logins, triggers, a first run, day-to-day operation and troubleshooting, step by step with a success signal for each step.
+Two guides, step by step with a success signal for each step:
+
+1. [Once per computer](factory-setup-computer.md): prerequisites, the Hub, the GitHub App, optional role profiles.
+2. [Per product](factory-setup-product.md): App access, the product's daemon, logins, clone, configuration, triggers, a first run, day-to-day operation and troubleshooting.
 
 ## Limits
 

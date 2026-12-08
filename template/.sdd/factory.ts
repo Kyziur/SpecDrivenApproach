@@ -83,7 +83,7 @@ export function triggerFile(root: string, file: 'sdd-deliver' | 'sdd-review' | '
   const name = text.match(/^name:\s*(\S+)/m)?.[1];
   const cwd = text.match(/^\s+cwd:\s*(\S+)/m)?.[1];
   if (!name || !cwd) throw new Error('name or run.target.cwd missing in ' + path);
-  if (name.includes('REPLACE_')) throw new Error(path + ' still has REPLACE_* placeholders (docs/factory-setup.md, step 7)');
+  if (name.includes('REPLACE_')) throw new Error(path + ' still has REPLACE_* placeholders (SpecDrivenApproach docs/factory-setup-product.md, step 6)');
   return { name, cwd };
 }
 
@@ -178,14 +178,16 @@ export function plan(state: State, config: Config): Action[] {
 
   const linked = new Set(state.pulls.map(p => closedIssue(p.body)).filter((n): n is number => n !== undefined));
   const open = new Set(state.issues.map(i => i.number));
-  const busy = state.issues.filter(i => i.labels.includes(LABELS.inProgress));
+  // An issue stopped for a person no longer holds a slot.
+  const busy = state.issues.filter(i => i.labels.includes(LABELS.inProgress) && !i.labels.includes(LABELS.human));
   for (const issue of busy) {
     const idle = (state.now.getTime() - Date.parse(issue.updatedAt)) / 3_600_000;
-    if (!linked.has(issue.number) && !issue.labels.includes(LABELS.human) && idle >= config.stale_hours) {
-      actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.human], remove: [],
+    if (!linked.has(issue.number) && idle >= config.stale_hours) {
+      // No pull request means no run is left to retry: hand the issue back so `sdd:ready` restarts it.
+      actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.human], remove: [LABELS.inProgress],
         reason: `#${issue.number}: no pull request after ${Math.floor(idle)} h` });
       actions.push({ kind: 'comment', target: 'issue', number: issue.number,
-        body: `No factory pull request for ${Math.floor(idle)} hours. Check the run in Hub, then remove \`sdd:needs-human\` and add \`sdd:ready\` to start again.` });
+        body: `No factory pull request for ${Math.floor(idle)} hours. Check the run in Hub, then remove \`sdd:needs-human\` and add \`sdd:ready\` to start it again.` });
     }
   }
 

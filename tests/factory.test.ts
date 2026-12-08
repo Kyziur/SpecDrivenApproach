@@ -109,11 +109,16 @@ test('an unanswered @sdd request from a listed person starts the developer on th
   assert.ok(plan(state({ pulls: [pull({ comments: [approved, stranger] })] }), config).some(a => a.kind === 'merge'));
 });
 
-test('an in-progress issue without a pull request becomes stale after stale_hours', () => {
+test('a stale in-progress issue is handed back to a person and restarts from sdd:ready', () => {
   const quiet = issue(3, [LABELS.inProgress], '', '2026-12-06T05:00:00Z');
   const actions = plan(state({ issues: [quiet] }), config);
-  assert.ok(actions.some(a => a.kind === 'label' && a.number === 3 && a.add.includes(LABELS.human)));
+  assert.ok(actions.some(a => a.kind === 'label' && a.number === 3 && a.add.includes(LABELS.human) && a.remove.includes(LABELS.inProgress)));
   assert.deepEqual(plan(state({ issues: [quiet], pulls: [pull({ comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z')], checks: 'pending' })] }), config), []);
+  // The person removes sdd:needs-human and adds sdd:ready: the next tick starts it.
+  assert.deepEqual(runs(plan(state({ issues: [issue(3, [LABELS.ready])] }), config)), ['sdd-deliver {"issue":3,"pr":0}']);
+  // Issues stopped before this rule kept sdd:in-progress; they hold no slot.
+  const stuck = issue(4, [LABELS.inProgress, LABELS.human]);
+  assert.deepEqual(runs(plan(state({ issues: [stuck, issue(5, [LABELS.ready])] }), { ...config, max_parallel: 1 })), ['sdd-deliver {"issue":5,"pr":0}']);
 });
 
 test('check rollups map to one state', () => {
