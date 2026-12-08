@@ -25,7 +25,7 @@ const USER_OWNED_PATHS = new Set([
   'paseo.json',
   '.github/pull_request_template.md',
 ]);
-const USER_OWNED_PREFIXES = ['.paseo/triggers/', 'docs/'];
+const USER_OWNED_PREFIXES = ['.paseo/triggers/', '.omp/agents/', 'docs/'];
 const USER_OWNED_SPECIAL = new Set(['.sdd/entry.md', '.sdd/openspec-config.yaml', '.sdd/settings.json']);
 const isUserOwned = rel => USER_OWNED_PATHS.has(rel) || USER_OWNED_PREFIXES.some(prefix => rel.startsWith(prefix));
 const isSecretFile = rel => basename(rel) === '.env';

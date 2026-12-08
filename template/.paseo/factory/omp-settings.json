@@ -1,15 +1,19 @@
 {
   "modelRoles": {
     "default": "openai-codex/gpt-6-luna:high",
-    "task": "openai-codex/gpt-6-luna:high",
+    "task": "openai-codex/gpt-6-luna",
     "smol": "openai-codex/gpt-6-luna:medium",
     "tiny": "openai-codex/gpt-6-luna:low",
     "commit": "openai-codex/gpt-6-luna:low",
     "slow": "openai-codex/gpt-6.2-sol:high",
-    "vision": "openai-codex/gpt-6.1-terra:medium"
+    "vision": "openai-codex/gpt-6.1-terra:medium",
+    "design": "openai-codex/gpt-6.2-sol:high",
+    "analysis": "openai-codex/gpt-6.2-sol:high",
+    "review": "openai-codex/gpt-6.2-sol:high"
   },
   "task.agentModelOverrides": {
-    "security-reviewer": "openai-codex/gpt-6.2-sol:high"
+    "security-reviewer": "openai-codex/gpt-6.2-sol:high",
+    "sonic": "openai-codex/gpt-6-luna:low"
   },
   "task.maxRecursionDepth": 1,
   "task.enableEffort": true,
