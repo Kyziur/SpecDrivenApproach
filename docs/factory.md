@@ -128,19 +128,19 @@ The factory's agents are OMP sessions started by the daemon. Their behavior come
 | What | Where | Applies to |
 | --- | --- | --- |
 | Model and thinking level of each role's main agent | `run.agent` in `.paseo/triggers/sdd-deliver.yml`, `sdd-review.yml`, `sdd-dispatch.yml` | One run of that trigger |
-| OMP settings: models of subagents and helpers, memory, retries, LSP | `.paseo/factory/omp-settings.json`, applied with `omp config set` at every daemon start | Every agent in this product's container only |
-| Instructions | `AGENTS.md`, `.agents/skills/` (and `.omp/agents/` for custom subagents, if you add any) | Every agent in the repository, also your interactive sessions |
+| OMP settings: models of subagents and helpers, memory, retries, LSP | SDD's defaults in `.paseo/factory/configure-daemon.mjs` (managed, updated by `sdd update`), overridden by the product's `.paseo/factory/omp-settings.json`; applied with `omp config set` at every daemon start | Every agent in this product's container only |
+| Instructions and helper agents | `AGENTS.md`, `.agents/skills/`, `.omp/agents/` (see [helper agents](#helper-agents)) | Every agent in the repository, also your interactive sessions |
 
 OMP settings live in the container on purpose, not in a project `.omp/config.yml`: that file would also change your own OMP sessions in the repository (and receive their `/model` changes when `modelRoleStorage` is `project`).
 
-Defaults in `omp-settings.json` and why:
+Defaults and why (override any of them in `omp-settings.json`):
 
 | Setting | Default | Reason |
 | --- | --- | --- |
-| `modelRoles` | `task`, `default`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` and `sonic` use `smol`, `task` uses `task`, `reviewer` uses `slow`; `vision` describes images (design snapshots) for text-only models. Without roles every subagent inherits its parent's model. |
-| `task.agentModelOverrides` | `security-reviewer`: GPT-6.2 Sol high | The only built-in subagent without a role. |
+| `modelRoles` | `default`, `task`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`, `design`, `analysis`, `review`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` uses `smol`, `task` uses `task`, `reviewer` uses `slow`; the [helper agents](#helper-agents) use `design`, `analysis` and `review`; `vision` describes images (design snapshots) for text-only models. Without roles every subagent inherits its parent's model. |
+| `task.agentModelOverrides` | `security-reviewer`: GPT-6.2 Sol high; `sonic`: Luna low | `security-reviewer` has no role; `sonic` does strictly mechanical work, so its default level is the lowest. |
 | `task.maxRecursionDepth` | `1` | Subagents cannot start their own subagents; bounds cost. |
-| `task.enableEffort` | `true` | The agent gives each subagent `lo`, `med` or `hi` effort instead of the role's fixed level; a mechanical subtask does not run at `high`. |
+| `task.enableEffort` | `true` | The delegating agent may give each subagent `lo`, `med` or `hi` effort. The hint wins over the level in the role or override, which is only the default when no hint is given; `task.maxEffort` caps the hint. |
 | `task.maxRuntimeMs` | `1800000` | A hung subagent is stopped after 30 minutes instead of holding the run until Hub's `max_runtime`. |
 | `gc.stale` | `true` | Prunes old sessions in the container (OMP keeps the newest 20 and the last 30 days); every run leaves one. |
 | `task.isolation.enabled` | `false` | The run already has its own worktree. |
@@ -152,7 +152,19 @@ Defaults in `omp-settings.json` and why:
 | `codexResets.autoRedeem5h`, `autoRedeemWeekly` | `no` | An unattended run never spends your banked usage resets. |
 | `update.auto`, `startup.checkUpdate` | `false` | OMP is pinned in the image (`OMP_VERSION`); upgrade by rebuilding. |
 
-Keys are OMP setting names (`omp config list` in the container shows all of them with types and defaults); records such as `modelRoles` are set as a whole. Removing a key from the file does not reset it in the container. A wrong key or value stops the container with `omp-settings.json: cannot set …` in its log. Model selectors must be available to the account you signed in with (`paseo provider models omp`).
+Keys are OMP setting names (`omp config list` in the container shows all of them with types and defaults). Records such as `modelRoles` merge with the defaults key by key, so `{"modelRoles": {"review": "…"}}` changes one role; any other value replaces the default. Removing a key from the file brings back SDD's default at the next start; a key SDD has no default for keeps its last value in the container. A wrong key or value stops the container with `omp-settings.json: cannot set …` in its log. Model selectors must be available to the account you signed in with (`paseo provider models omp`).
+
+## Helper agents
+
+Main agents delegate work to subagents. OMP's built-in ones cover code: `task` implements, `scout` explores, `sonic` makes mechanical edits, `reviewer` reviews diffs. Design and specification work would otherwise also land on `task` and its implementation model. SDD installs three agents for it in `.omp/agents/` (user-owned, edit freely), and the instruction block in `AGENTS.md` and the skills `sdd-design`, `sdd-product` and `sdd-architecture` tell the delegating agent which one to pick:
+
+| Agent | Model role | Use |
+| --- | --- | --- |
+| `designer` | `design` | Screens, mockups and components in the design tool; snapshots and assets |
+| `analyst` | `analysis` | OpenSpec proposals, business rules, vision, architecture, ADRs |
+| `design-reviewer` | `review` | Review of designs and specifications against acceptance criteria, UX and accessibility; read-only built-in tools, MCP tools limited by its instructions only (OMP cannot remove them per agent) |
+
+The agents name a role, not a model, so each OMP installation chooses the model: the factory through SDD's defaults (or `omp-settings.json`), your computer in `~/.omp/agent/config.yml` under `modelRoles` (`design`, `analysis`, `review`). Define these roles on your computer too; the setup guide for the computer lists them. Keep `review` on a different model than `design` when your accounts allow it.
 
 ## MCP servers
 

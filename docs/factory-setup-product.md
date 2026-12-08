@@ -47,7 +47,7 @@ In `.env`:
 | `PASEO_PASSWORD` | A generated secret; protects the daemon API. |
 | `FACTORY_PORT` | Host port of this daemon, unique on this computer (default `6768`). |
 
-Add the tools the product's build and acceptance tests need to the marked section of `Dockerfile` (SDKs, browsers, services, and the language servers OMP uses for diagnostics after edits). Check `omp-settings.json`: the OMP settings of the factory's agents, applied at every start; its model selectors must exist for the provider you sign in with in step 4 ([agent settings](factory.md#agent-settings)). Then:
+Add the tools the product's build and acceptance tests need to the marked section of `Dockerfile` (SDKs, browsers, services, and the language servers OMP uses for diagnostics after edits). The factory's agents get SDD's OMP defaults ([agent settings](factory.md#agent-settings)); put only your own choices into `omp-settings.json`. Every model in the defaults and your file must exist for the provider you sign in with in step 4. Then:
 
 ```console
 docker compose up -d --build
@@ -176,9 +176,9 @@ exit
 | Run a tick now | Paseo app → the product's project directory workspace → **Scripts** → `sdd-tick`, or `node .sdd/factory.ts tick` in the product. Both start the product's dispatch trigger in its container; Hub's dashboard has no run button for manual triggers. |
 | Pause the factory | Set `enabled: false` in `.paseo/triggers/sdd-dispatch.yml`, push, deploy as in step 7. Or stop the daemon: `docker compose stop` in `.paseo/factory`. |
 | Change the cadence | Edit `rule:` in `sdd-dispatch.yml` (RFC 5545, e.g. `FREQ=HOURLY;INTERVAL=2`), push, deploy. |
-| Update SDD (and OpenSpec) | Pull or check out a newer release in `<sda>`, then in the product `node <sda>/bin/sdd.mjs update .`, `npm ci --prefix .sdd`, `node .sdd/sdd.ts validate` and `check`, and merge it as a pull request. Factory worktrees install the new version by themselves. |
+| Update SDD (and OpenSpec) | Pull or check out a newer release in `<sda>`, then in the product `node <sda>/bin/sdd.mjs update .`, `npm ci --prefix .sdd`, `node .sdd/sdd.ts validate` and `check`, and merge it as a pull request. Factory worktrees install the new version by themselves; then `docker compose up -d --build` in `.paseo/factory` so the daemon gets the new OMP defaults. |
 | Upgrade OMP, Paseo or FigCraft in the container | Change `OMP_VERSION` / `PASEO_VERSION` / `FIGCRAFT_VERSION` in `Dockerfile`, `docker compose up -d --build`. Logins and clones live in volumes and stay. |
-| Change OMP settings of the agents | Edit `.paseo/factory/omp-settings.json`, then `docker compose restart` in `.paseo/factory`. The log shows `omp-settings.json: applied N settings`. |
+| Change OMP settings of the agents | Edit `.paseo/factory/omp-settings.json` (only what differs from SDD's defaults), then `docker compose restart` in `.paseo/factory`. The log shows `omp-settings: applied N settings (M from omp-settings.json)`. |
 | Remove the product's factory | Set `enabled: false` in all three triggers and deploy, then `docker compose down` in `.paseo/factory` (`-v` also deletes the agent login and the clone), and remove the repository from the App installation. |
 
 ## Troubleshooting
@@ -192,7 +192,7 @@ exit
 | `ERR_MODULE_NOT_FOUND` for `yaml` in a run | `.sdd/node_modules` is missing in the worktree; keep `npm ci --prefix .sdd` in `worktree.setup` of `paseo.json`. |
 | `MCP server "figcraft" failed to connect` in a factory run | Rebuild the image (`docker compose up -d --build`). |
 | `still has REPLACE_* placeholders` from `factory.ts` | Step 6 was skipped for a trigger file. |
-| Daemon restarts, log shows `omp-settings.json: cannot set <key>` | Unknown key or invalid value in `omp-settings.json`. List valid keys with their types: `docker run --rm --entrypoint omp <COMPOSE_PROJECT_NAME>-daemon config list`. Fix the file, then `docker compose restart`. |
+| Daemon restarts, log shows `omp-settings: cannot set <key>` | Unknown key or invalid value in `omp-settings.json`. List valid keys with their types: `docker run --rm --entrypoint omp <COMPOSE_PROJECT_NAME>-daemon config list`. Fix the file, then `docker compose restart`. |
 | An issue got `sdd:needs-human` without a pull request | The developer run ended without one and is not retried. Read the run in Hub → **Activity**, fix the cause, then remove `sdd:needs-human` and add `sdd:ready`. An issue stopped by SDD 0.5.0 also kept `sdd:in-progress`: remove that label too. |
 
 ## Not verified

@@ -57,7 +57,24 @@ The agents act on GitHub as this App's bot, with a short-lived token per run; yo
 
 **Success:** Hub → **Integrations** lists the connection. Note its **slug** (for example `<account>-github`); it is not the App's name. Every product's triggers use it.
 
-## 4. Optional: role profiles in the Paseo app
+## 4. Model roles for your own sessions
+
+Your interactive OMP sessions delegate design and specification work to the helper agents in each product's `.omp/agents/` ([helper agents](factory.md#helper-agents)). They name model roles, which your OMP resolves from `~/.omp/agent/config.yml`. Add them there, next to your other roles (values are examples):
+
+```yaml
+modelRoles:
+  design: openai-codex/gpt-6.2-sol:high
+  analysis: openai-codex/gpt-6.2-sol:high
+  review: openai-codex/gpt-6.2-sol:high
+task:
+  enableEffort: true   # the delegating agent may set lo/med/hi per subagent (off by default)
+```
+
+The level after a model (`:high`) is the default when the delegating agent gives no effort hint; with `enableEffort` a hint wins over it, also over a level in `task.agentModelOverrides`. A role without a helper agent's name falls back to the delegating agent's model, so define all three.
+
+**Success:** in a product, ask OMP to delegate one design task and one specification task without naming an agent; the subagent list shows `designer` and `analyst` on the models of their roles.
+
+## 5. Optional: role profiles in the Paseo app
 
 The interactive roles (product, architect, design) can be one-click profiles in your Paseo app. From any product with SDD installed:
 

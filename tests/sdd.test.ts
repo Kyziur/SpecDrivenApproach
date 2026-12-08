@@ -112,8 +112,17 @@ test('install creates every managed role skill copy and user-owned templates; re
     assert.equal(frontmatter.name, path.split('/')[2], path);
     assert.equal(typeof frontmatter.description, 'string', path);
   }
-  const userOwned = paths.filter(path =>
-    path === '.sdd/factory.json' || path.startsWith('.paseo/triggers/') || path.startsWith('docs/'));
+  // OMP discovers an agent only with valid frontmatter; the helper agents must name a model role, not a model.
+  const agents = paths.filter(path => /^\.omp\/agents\/[^/]+\.md$/.test(path));
+  assert.ok(agents.length > 0, 'template should include helper agents');
+  for (const path of agents) {
+    const frontmatter = parseYaml(read(join(root, path)).split(/^---$/m)[1]) as { name?: unknown; description?: unknown; model?: unknown };
+    assert.equal(frontmatter.name, path.split('/')[2].replace(/\.md$/, ''), path);
+    assert.equal(typeof frontmatter.description, 'string', path);
+    assert.match(String(frontmatter.model), /^@[a-z]+$/, path);
+  }
+  const userOwned = paths.filter(path => path === '.sdd/factory.json'
+    || path.startsWith('.paseo/triggers/') || path.startsWith('.omp/agents/') || path.startsWith('docs/'));
   assert.ok(userOwned.length > 0, 'template should include user-owned factory or documentation files');
   for (const path of userOwned) {
     assert.equal(read(join(root, path)), read(join(TEMPLATE, path)));

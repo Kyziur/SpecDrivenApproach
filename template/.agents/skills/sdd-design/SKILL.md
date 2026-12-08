@@ -25,3 +25,7 @@ Use `node .sdd/sdd.ts find "words"` and `show ID` to identify relevant capabilit
 - Use `open_file` on the source, `design_context` to read frames, `export` for snapshots, `export_assets` (`dir` relative to the repository root) for shipped assets, and `compare_design` to compare a capture of the built UI with a frame.
 - `sync_mappings` keeps `figcraft.connect.json` at the repository root: which code component implements which design component. Export it after creating components, import it before building screens.
 - Save the source with `save_file` to `docs/design/<product>.figcraft` and commit it with the snapshots.
+
+## Delegate
+
+When you delegate, send screen and design-file work to the `designer` agent and its review to `design-reviewer`; the default `task` agent is for code.

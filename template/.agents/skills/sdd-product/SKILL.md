@@ -35,3 +35,7 @@ Omit `Depends on:` when there are no dependencies. Add `sdd:ready` only after th
 
 - If tested behavior differs from the specification, file a bug issue without a `Change:` line.
 - If the specification is wrong or missing a rule, propose a new change; do not silently alter the existing contract.
+
+## Delegate
+
+When you delegate, send proposals, rules and vision to the `analyst` agent and their review to `design-reviewer`; the default `task` agent is for code.
