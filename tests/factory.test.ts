@@ -132,3 +132,16 @@ test('check rollups map to one state', () => {
   assert.equal(checksOf([{ status: 'completed', conclusion: 'success' }, { state: 'pending' }]), 'pending');
   assert.equal(checksOf([{ status: 'in_progress', conclusion: '' }, { state: 'error' }]), 'fail');
 });
+
+const daemon = await import('../template/.paseo/factory/configure-daemon.mjs' as string);
+
+test('factory OMP settings: SDD defaults, overridden by the product, records merged key by key', () => {
+  // A product file written by 0.5.0 copied every default but had no helper roles yet.
+  const old = { modelRoles: { task: 'openai-codex/gpt-6-luna:high', slow: 'openai-codex/gpt-6.2-sol:high' }, 'task.maxRuntimeMs': 600000 };
+  const settings = daemon.effectiveSettings(daemon.DEFAULTS, old);
+  assert.equal(settings.modelRoles.design, daemon.DEFAULTS.modelRoles.design);
+  assert.equal(settings.modelRoles.task, 'openai-codex/gpt-6-luna:high');
+  assert.equal(settings['task.maxRuntimeMs'], 600000);
+  assert.deepEqual(settings['task.agentModelOverrides'], daemon.DEFAULTS['task.agentModelOverrides']);
+  assert.deepEqual(daemon.effectiveSettings({ list: ['a'] }, { list: ['b'] }), { list: ['b'] });
+});

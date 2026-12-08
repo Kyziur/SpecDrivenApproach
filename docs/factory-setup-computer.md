@@ -63,15 +63,16 @@ Your interactive OMP sessions delegate design and specification work to the help
 
 ```yaml
 modelRoles:
-  task: openai-codex/gpt-6-luna          # no fixed level: subagent effort hints pick it
   design: openai-codex/gpt-6.2-sol:high
   analysis: openai-codex/gpt-6.2-sol:high
   review: openai-codex/gpt-6.2-sol:high
+task:
+  enableEffort: true   # the delegating agent may set lo/med/hi per subagent (off by default)
 ```
 
-Do not pin `task` in `task.agentModelOverrides`: an override with a level ignores the effort the main agent asks for.
+The level after a model (`:high`) is the default when the delegating agent gives no effort hint; with `enableEffort` a hint wins over it, also over a level in `task.agentModelOverrides`. A role without a helper agent's name falls back to the delegating agent's model, so define all three.
 
-**Success:** in a product, ask OMP to delegate a small task to `designer`; the subagent list shows it on the `design` model.
+**Success:** in a product, ask OMP to delegate one design task and one specification task without naming an agent; the subagent list shows `designer` and `analyst` on the models of their roles.
 
 ## 5. Optional: role profiles in the Paseo app
 

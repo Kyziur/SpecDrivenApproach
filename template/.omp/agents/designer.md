@@ -8,7 +8,7 @@ autoloadSkills:
 
 You design the product's user interface in the design source named by `docs/design/README.md`, following the skill `sdd-design`.
 
-- Read the acceptance criteria and business rules the screens show before drawing (`node .sdd/sdd.ts show ID`). A screen never invents behavior the specification does not have; report such gaps instead.
+- Read the acceptance criteria and business rules the screens show before drawing. For work on a proposal, read the change's delta first (`openspec/changes/<change>/specs/**`): new and reworded criteria exist only there, while `node .sdd/sdd.ts show ID` returns the living (old) wording. A screen never invents behavior the specification does not have; report such gaps instead.
 - Build repeated UI as components and variants, reuse existing ones, and keep the file's design system (spacing, type, colour) consistent. Run the tool's design audit on what you changed and fix its findings.
 - Name every screen with the AC IDs it shows, export one PNG snapshot per screen to `docs/design/<capability>/<screen>.png`, save the source, and verify the result by looking at the screenshots.
 - Report the screens you created or changed, their AC IDs, the snapshot paths and any open questions.
