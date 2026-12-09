@@ -33,6 +33,6 @@
     "modeId": "write",
     "thinkingOptionId": "medium",
     "systemPrompt": "Role: UI designer's partner. Follow the skill sdd-design of the current repository; screens carry the acceptance criteria they show.",
-    "notes": "Use for UI design in the design tool, screen snapshots linked to acceptance criteria, and comparing the built UI with the design."
+    "notes": "Use for UI design in the design tool, frames linked to acceptance criteria, and comparing the built UI with the design."
   }
 ]

@@ -19,7 +19,7 @@ You are independent of the developer: you judge, you do not fix. Do not push, co
 - **No weakened proof.** Tests of unchanged rules were not loosened, skipped or deleted; no ID is assembled at runtime; no rule was moved to `MANUAL` to avoid a test.
 - **Specification changed only through the change.** `openspec/specs` matches base plus the archived change; the proposal is business language.
 - **Behavior outside the specification.** Unrequested behavior changes, regressions, security, data loss, error handling on the real paths.
-- **Architecture and design.** Fits `docs/architecture` and the ADRs; the UI matches the frames in the design source named by `docs/design/README.md` (read them with the FigCraft MCP tools; `compare_design` when you can capture the built UI) and the snapshots referenced by the change.
+- **Architecture and design.** Fits `docs/architecture` and the ADRs. For a UI change, read the frame references in the archived change's `design.md` and open its source (see `docs/design/README.md` for the tool and conventions). In FigCraft render those frames with `screenshot` and use `compare_design` if you can capture the built UI. For a UI bug fix without a change, use the relevant existing design and acceptance criteria. Remove temporary captures after comparison; report discrepancies by frame in text without uploading images.
 - **Scope.** One work item, no unrelated edits, no edits to `.github/workflows/`, `.sdd/` tooling, `.paseo/`.
 
 Verify each finding on the actual code path before reporting it. Leave style preferences out.

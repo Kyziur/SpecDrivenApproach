@@ -181,6 +181,8 @@ exit
 | Change OMP settings of the agents | Edit `.paseo/factory/omp-settings.json` (only what differs from SDD's defaults), then `docker compose restart` in `.paseo/factory`. The log shows `omp-settings: applied N settings (M from omp-settings.json)`. |
 | Remove the product's factory | Set `enabled: false` in all three triggers and deploy, then `docker compose down` in `.paseo/factory` (`-v` also deletes the agent login and the clone), and remove the repository from the App installation. |
 
+When upgrading a product that used FigCraft snapshots, update its `docs/design/README.md` and any generated `.omp/agents/designer.md` and `.omp/agents/design-reviewer.md` instructions to match the new templates while keeping local customizations. `update` does not overwrite these user-owned files. Replace snapshot links in active proposals with source and frame references; remove obsolete review PNGs only if no remaining documents refer to them. Keep shipped assets.
+
 ## Troubleshooting
 
 | Symptom | Cause and fix |

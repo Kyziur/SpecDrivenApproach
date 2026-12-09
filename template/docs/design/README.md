@@ -6,8 +6,8 @@
 ## Source file
 <!-- Repository-relative path to the editable source, e.g. docs/design/<product>.figcraft. -->
 
-## Snapshots
-<!-- One PNG per screen at docs/design/<capability>/<screen>.png; screen names carry the AC IDs they show. -->
+## Frame references
+<!-- Name each frame with its AC IDs. In the change's design.md record the source path and exact frame name, with a stable node ID when available (FigCraft: `Catalog / Grid [CAT-AC-003]` (`figcraft://node/20756`)). Render frames on demand; do not commit or upload review screenshots. -->
 
 ## Shipped assets
 <!-- Folder the product loads images, icons and vectors from (exported from the design tool), e.g. src/assets/design. -->
