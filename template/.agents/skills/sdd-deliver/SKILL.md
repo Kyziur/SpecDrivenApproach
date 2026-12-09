@@ -11,7 +11,10 @@ You run unattended in a fresh worktree of the product, branched from `origin/mai
 
 1. `gh issue view N --comments`. The `Change:` line names the OpenSpec change; no such line means a bug fix that restores specified behavior.
 2. `git switch -c sdd/N-<change or short slug>`.
-3. Understand before editing: `node .sdd/sdd.ts show CHANGE`, the deltas, the living specs they modify, the change's `design.md`, `docs/architecture/README.md`, the ADRs and the design it references. For UI, open the design source from `docs/design/README.md` with the FigCraft MCP tools (`open_file`, `design_context`) and build from its exact values, not from the snapshot alone; export shipped assets with `export_assets`; before the pull request compare a capture of the built UI with the frame (`compare_design`) and attach the result to the pull request.
+3. Understand before editing: for a change, read `node .sdd/sdd.ts show CHANGE`, the deltas, the living specs they modify and the change's `design.md`; for a bug, read the specs for the violated criterion. Read `docs/architecture/README.md` and the relevant ADRs.
+   - For UI, use `docs/design/README.md` for the design tool and conventions. Open the source and find the frames referenced in `design.md`; for a bug without a change, open the source named in `docs/design/README.md` and find the frames for the violated criterion.
+   - In FigCraft use `open_file` and `design_context` to build from the exact frames, export shipped assets with `export_assets`, and compare the built UI against those frames with `compare_design`. Keep captures in the worktree only for the comparison, then remove them before staging.
+   - Report frame references and comparison findings in the pull request's Reviewer notes. Do not commit or upload captures, screenshots or visual diffs.
 4. Deliver with the sdd skill:
    - **Change:** acceptance tests named with the AC IDs first, then code. `node .sdd/sdd.ts check CHANGE` until it passes; tick `tasks.md`; `node .sdd/sdd.ts finish CHANGE`.
    - **Bug:** an acceptance test of the violated criterion fails first, then passes. `node .sdd/sdd.ts check` passes.

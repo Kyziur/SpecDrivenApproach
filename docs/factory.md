@@ -10,7 +10,7 @@ The factory adds no new source of truth. Requirements stay in `openspec/specs`, 
 | --- | --- | --- | --- |
 | Product owner, analyst | You with an interactive agent | `sdd-product` | Vision, capabilities, OpenSpec change proposals merged to `main`, one ready issue per change |
 | Architect | You with an interactive agent | `sdd-architecture` | `docs/architecture`, ADRs, acceptance-test driver and `test_command` (walking skeleton) |
-| Designer | You with an interactive agent (any design tool) | `sdd-design` | Screens named with AC IDs, snapshots in `docs/design` |
+| Designer | You with an interactive agent (any design tool) | `sdd-design` | Frames named with AC IDs, referenced by source and frame in `design.md` |
 | Developer | Factory agent (`sdd-deliver` trigger) | `sdd-deliver` | Pull request: code, acceptance tests, archived change, green `check` |
 | Reviewer | Factory agent (`sdd-review` trigger), a different model | `sdd-review` | Review comment with a verdict on the exact head commit |
 | Dispatcher | `node .sdd/factory.ts dispatch` on a schedule | — | Labels, runs, merges; deterministic, no model decisions |
@@ -137,7 +137,7 @@ Defaults and why (override any of them in `omp-settings.json`):
 
 | Setting | Default | Reason |
 | --- | --- | --- |
-| `modelRoles` | `default`, `task`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`, `design`, `analysis`, `review`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` uses `smol`, `task` uses `task`, `reviewer` uses `slow`; the [helper agents](#helper-agents) use `design`, `analysis` and `review`; `vision` describes images (design snapshots) for text-only models. Without roles every subagent inherits its parent's model. |
+| `modelRoles` | `default`, `task`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`, `design`, `analysis`, `review`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` uses `smol`, `task` uses `task`, `reviewer` uses `slow`; the [helper agents](#helper-agents) use `design`, `analysis` and `review`; `vision` describes images such as design screenshots for text-only models. Without roles every subagent inherits its parent's model. |
 | `task.agentModelOverrides` | `security-reviewer`: GPT-6.2 Sol high; `sonic`: Luna low | `security-reviewer` has no role; `sonic` does strictly mechanical work, so its default level is the lowest. |
 | `task.maxRecursionDepth` | `1` | Subagents cannot start their own subagents; bounds cost. |
 | `task.enableEffort` | `true` | The delegating agent may give each subagent `lo`, `med` or `hi` effort. The hint wins over the level in the role or override, which is only the default when no hint is given; `task.maxEffort` caps the hint. |
@@ -160,7 +160,7 @@ Main agents delegate work to subagents. OMP's built-in ones cover code: `task` i
 
 | Agent | Model role | Use |
 | --- | --- | --- |
-| `designer` | `design` | Screens, mockups and components in the design tool; snapshots and assets |
+| `designer` | `design` | Screens, mockups and components in the design tool; frame references and shipped assets |
 | `analyst` | `analysis` | OpenSpec proposals, business rules, vision, architecture, ADRs |
 | `design-reviewer` | `review` | Review of designs and specifications against acceptance criteria, UX and accessibility; read-only built-in tools, MCP tools limited by its instructions only (OMP cannot remove them per agent) |
 
@@ -175,7 +175,7 @@ MCP servers are configured per OMP installation, so the container and your compu
 | Design tool (FigCraft) | `.omp/mcp.json` in the product, installed by SDD, starts `figcraft-cli mcp` confined to the repository. It takes precedence over a same-named server in your user `mcp.json`. Needs the FigCraft folder on `PATH` ([setup](factory-setup-computer.md#1-install-the-prerequisites)). | The same entry: the image ships the Linux FigCraft CLI (`FIGCRAFT_VERSION` in the Dockerfile, checksum-verified), headless and confined to the run's worktree. Developers read exact layout, colors and text from the design source, export assets, and compare the built UI with a frame; reviewers check against the same source. |
 | Your own servers (e.g. Grafana) | User `~/.omp/agent/mcp.json`, unchanged. | Not available. The container has no Docker and none of your tokens, on purpose. If a product's agents need one, run it as a separate container on the `sdd-factory` network with an HTTP transport and add it with a `url` to the product's `.omp/mcp.json`; give it a token scoped to that product only. |
 
-The UI to implement lives in the repository, reviewed with the specification: the design source (`docs/design/<product>.figcraft`), one snapshot per screen (`docs/design/<capability>/<screen>.png`, readable without FigCraft, also on GitHub), shipped assets in the product's asset folder, and `figcraft.connect.json` at the root. See the skill `sdd-design`.
+The UI to implement lives in the repository, reviewed with the specification: the editable source (for example `docs/design/<product>.figcraft`), its path and frame references in `design.md`, shipped assets in the product's asset folder, and `figcraft.connect.json` at the root for FigCraft. Reviewers render frames on demand. Pull requests contain text findings, not screenshots, captures or visual diffs. See the skill `sdd-design`.
 
 ## Set up
 

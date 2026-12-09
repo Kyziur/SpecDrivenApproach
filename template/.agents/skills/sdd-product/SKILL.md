@@ -18,7 +18,7 @@ The human is the product owner and analyst and decides what to build. Propose op
 - Work on one OpenSpec change at a time. Start with `node .sdd/sdd.ts new CHANGE`.
 - Write `proposal.md`, the requirement delta, and `tasks.md` in business language. Use `node .sdd/sdd.ts next-id DOMAIN KIND` for permanent IDs; write scenarios as WHEN/THEN. Put numeric rules in example tables. Mark `MANUAL` only when a person must verify the criterion. Add `[X-NFR-001]` NFRs only for quality outcomes observable by the business.
 - Size each change so one developer agent can deliver it in one pull request.
-- Open a proposal pull request from `proposal/<change>` containing only that change folder. Merge it to `main` before implementation so IDs do not collide.
+- Open a proposal pull request from `proposal/<change>` containing that change folder, plus any design source, design reference documentation and component mappings needed to review its frame references. Do not include implementation or generated review images. Merge it to `main` before implementation so IDs do not collide and the factory can open the design.
 
 ## Start implementation
 

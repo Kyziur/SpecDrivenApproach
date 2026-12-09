@@ -1,4 +1,4 @@
-# SpecDrivenApproach — business-first SDD v0.5.1
+# SpecDrivenApproach — business-first SDD v0.5.2
 
 Let coding agents rebuild and evolve a product while the business stays under control.
 
@@ -26,7 +26,7 @@ Ask in plain language. The installed skill (`.agents/skills/sdd/SKILL.md`, copie
 | Question, analysis | `find` / `show`; nothing changes |
 | Code changes, business does not (refactor, fix, rewrite from scratch) | No artifacts. Change code, run `check` until every tested criterion passes |
 | Business rule or process changes | `new CHANGE` → proposal, requirement delta, tasks → acceptance tests → `check CHANGE` → `finish CHANGE` |
-| Planning only | A pull request containing just the change folder is a reviewable proposal |
+| Planning only | A proposal pull request contains the change folder and any design source and references needed for review |
 
 Rewrite example: delete `src/`, keep the acceptance tests, ask the agent to implement the product from the specification. `check` lists every failing criterion with its business rule; the agent works until it is green.
 
