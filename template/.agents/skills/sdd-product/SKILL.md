@@ -31,6 +31,14 @@ Depends on: #<issue-number>, #<issue-number>
 
 Omit `Depends on:` when there are no dependencies. Add `sdd:ready` only after the human says to start. When `.sdd/factory.json` has `"plan": "auto"`, the planner creates the issue after the proposal merges; otherwise create it as above.
 
+## Answer the factory's questions
+
+The planner and the reviewer ask through issues labeled `sdd:needs-human` (titles start with a question or `Spec gap:`). Each one names the requirements involved and options.
+
+- The answer is a rule, so it goes into the specification: finish the draft proposal the planner linked, or write one (`new CHANGE`, a MODIFIED delta) with `Closes #<question>` in the pull request. Confirm the chosen option with the product owner first.
+- After merging the proposal, run `node .sdd/factory.ts tick` (or the `sdd-tick` script) so the planner picks up the change now instead of at the next schedule.
+- When the question was a misreading and the specification already answers it, say so in the issue and replace `sdd:needs-human` with `sdd:ready`.
+
 ## Handle product feedback
 
 - If tested behavior differs from the specification, file a bug issue with `Criteria: <violated-AC>` and no `Change:` line.

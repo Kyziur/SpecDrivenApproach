@@ -10,7 +10,7 @@ You run unattended in a fresh worktree of `origin/main`. The specification on `m
 ## Read
 
 1. `node .sdd/factory.ts unplanned`: `slots` (how many ready issues the queue can take) and the work no open issue names yet: active `changes` and `requirements` with their untested `criteria`.
-2. `gh issue list --state open --json number,title,labels,body`: what is queued, in progress or waiting for a person, and their `Depends on:` lines.
+2. `gh issue list --state open --json number,title,labels,body`: what is queued, in progress or waiting for a person (questions and `Spec gap:` issues), and their `Depends on:` lines.
 3. `docs/product/vision.md` (capability map, goals), `docs/architecture/README.md`, the ADRs, `docs/design/README.md`. For each candidate: `node .sdd/sdd.ts show <requirement ID>` and `show <capability>`; for a change, `show <change>` and its `design.md`.
 
 ## Slice
@@ -31,6 +31,8 @@ Check every slice before creating its issue:
 3. Numbers, limits and lists are in the scenario or its examples table, not left to the developer.
 4. A criterion about the UI has a frame named with its AC ID in the design source (`docs/design/README.md`), or the change's `design.md` references one.
 5. The architecture covers it: no new technology, service or data store without an ADR.
+6. The rule says what the slice needs about its end and its failures: what ends or reverses it (expiry, cancellation, a return) and what happens when it cannot be met. Gaps the slice does not touch do not count.
+7. No open question or `Spec gap:` issue names one of its requirements. That slice waits for the answer; do not ask again.
 
 A slice that fails becomes a **question**, not a work item:
 

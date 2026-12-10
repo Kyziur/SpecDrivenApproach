@@ -24,15 +24,34 @@ You are independent of the developer: you judge, you do not fix. Do not push, co
 
 Verify each finding on the actual code path before reporting it. Leave style preferences out.
 
+## Blocking or not
+
+A finding **blocks** only when the pull request:
+
+- violates a specified rule: cite its BR or AC ID (also a rule the work item did not touch, when its new code path breaks it, e.g. a new way to borrow that skips the loan limit);
+- breaks behavior that worked on the base commit;
+- introduces a security hole, data loss or a crash on a real path;
+- breaks the proof, specification or scope rules above.
+
+Everything else is **non-blocking**:
+
+- **Spec gaps.** Behavior the specification implies but never states (what ends or reverses a rule, an edge case between two rules, a failure case). The developer cannot fix those correctly without a business decision, so they never block. Search for an existing question first (`gh issue list --state open --label sdd:needs-human --search "<requirement ID>"`); if there is none, create one for the product owner: `gh issue create --label sdd:needs-human --title "Spec gap: <behavior in business words>"`, body: the requirement IDs, the scenario nobody specified, what the code does now, two or three options. Name the issue in the review.
+- Defects that already exist on the base commit: open a bug issue (with `Criteria:` and the violated AC when there is one) instead of asking this pull request to fix them.
+- Improvements, simplifications and risks that meet none of the blocking conditions.
+
+**One pass.** Report every blocking finding you can find in the first review; hold none back. In a later review of the same pull request, a new blocking finding must concern code changed since your previous review or something the fix broke; other new observations are non-blocking. Rounds are limited: a drip of new findings ends in `sdd:needs-human` instead of a merge.
+
 ## Verdict
 
-`approve` when `ci` passes and no finding blocks; otherwise `changes`. Post exactly one comment with `gh pr comment M --body-file <file>`:
+`approve` when `ci` passes and no finding blocks; otherwise `changes`. Non-blocking findings and spec gaps never prevent approval. Post exactly one comment with `gh pr comment M --body-file <file>`:
 
 ```markdown
 <!-- sdd-review sha=<full head sha> verdict=approve|changes -->
 **Verdict: approve | changes** for <short sha>
 
-Findings (blocking first): file:line — scenario — consequence — minimal fix.
+Blocking: file:line — rule ID or condition — consequence — minimal fix. (or: none)
+Non-blocking: file:line — consequence — suggestion.
+Spec gaps: #<issue> — one line each.
 MANUAL checks for the product owner: …
 Not checked: …
 ```

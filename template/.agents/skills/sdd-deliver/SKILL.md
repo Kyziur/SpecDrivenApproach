@@ -19,6 +19,7 @@ You run unattended in a fresh worktree of the product, branched from `origin/mai
    - **Change:** acceptance tests named with the AC IDs first, then code. `node .sdd/sdd.ts check CHANGE` until it passes; tick `tasks.md`; `node .sdd/sdd.ts finish CHANGE`.
    - **Criteria:** an acceptance test for every listed criterion first (black-box, through the public interface, ID written literally), then code. `node .sdd/sdd.ts check --require <the IDs>` until it passes. Do not touch `openspec/`: these rules are already decided.
    - **Bug:** an acceptance test of the violated criterion fails first, then passes. `node .sdd/sdd.ts check` passes (with `--require <IDs>` when the issue lists them).
+   - **Behavior the specification does not define** (what ends a rule, an edge case between two rules): never invent a business rule. Choose the simplest behavior consistent with the specified rules, keep it easy to change, and list it under Reviewer notes as a spec gap. If the criteria themselves cannot be tested without the decision, **Stop**.
 5. Run the other checks the repository defines (build, typecheck, lint, unit tests). Fix what you broke.
 6. Read your own diff (`git diff origin/main...`): remove debug code, unrelated edits and generated files.
 7. Commit with a conventional message, `git push -u origin HEAD`.
@@ -28,7 +29,7 @@ You run unattended in a fresh worktree of the product, branched from `origin/mai
 ## Continue a pull request (pull request M)
 
 1. `gh pr checkout M`, `gh pr view M --comments` and `gh pr view M --json mergeable`. Feedback is the newest comment starting with `<!-- sdd-review sha=<head> verdict=changes -->`, plus every comment from a person containing `@sdd` that you have not answered yet. `CONFLICTING` means the run was started to bring the pull request up to date with `main` (step 3), possibly with no feedback at all.
-2. Handle each finding: fix it, or explain with evidence why it is wrong. A finding that disputes a business rule is a **Stop**, not a fix.
+2. Handle each blocking finding: fix it, or explain with evidence why it is wrong. A finding that disputes a business rule is a **Stop**, not a fix. Non-blocking findings and spec gaps need no change; take one only when it is small and inside the work item, and never turn a spec gap into a rule of your own. A blocking finding that names no rule, regression, security, data-loss or crash defect may be answered as outside the specification.
 3. When `main` moved or the pull request conflicts: `git fetch origin && git rebase origin/main`; with a change in the pull request also `node .sdd/sdd.ts rebase CHANGE` as the sdd skill says (it reopens an archived change, so conflicts in `openspec/specs` are resolved by taking `main`'s version and finishing the change again). If it reports requirements changed on the base, **Stop**. Push with `git push --force-with-lease`.
 4. `check CHANGE` (or `check`, with `--require <IDs>` for a `Criteria:` issue) passes, the other checks pass; commit and push.
 5. Comment on the pull request. When you answered a review, the first line is `<!-- sdd-fix for=<sha the review was about> -->`; then one line per finding: what changed, or why not. Answer `@sdd` requests in the same comment. Then `node .sdd/factory.ts tick --here`.

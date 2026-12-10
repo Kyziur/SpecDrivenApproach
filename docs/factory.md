@@ -12,7 +12,7 @@ The factory adds no new source of truth. Everything on `main` is the source: liv
 | Architect | You with an interactive agent | `sdd-architecture` | `docs/architecture`, ADRs, acceptance-test driver and `test_command` (walking skeleton) |
 | Designer | You with an interactive agent (any design tool) | `sdd-design` | Frames named with AC IDs, referenced by source and frame in `design.md` |
 | Developer | Factory agent (`sdd-deliver` trigger) | `sdd-deliver` | Pull request: code, acceptance tests, archived change, green `check` |
-| Reviewer | Factory agent (`sdd-review` trigger), a different model | `sdd-review` | Review comment with a verdict on the exact head commit |
+| Reviewer | Factory agent (`sdd-review` trigger), a different model | `sdd-review` | Review comment with a verdict on the exact head commit; `Spec gap:` issues |
 | Planner | Factory agent (`sdd-<product>-plan` trigger) | `sdd-plan` | Ready issues and questions |
 | Dispatcher | `node .sdd/factory.ts dispatch` on a schedule | — | Labels, runs, merges; deterministic, no model decisions |
 
@@ -69,7 +69,9 @@ Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started w
 
 Runs start a dispatcher tick when they end, so the flow need not wait for the two-hour schedule. The developer, reviewer and planner use `node .sdd/factory.ts tick --here` from inside the factory container, and a tick that merged a pull request starts the next tick itself, so dependent issues and new work on `main` start at once. The schedule remains a safety net: if a run cannot start the tick, the schedule catches up.
 
-When a slice is not ready (a vague rule, a missing number, no design frame), the planner opens a question issue with `sdd:needs-human` and, for a rule that must change, a draft proposal pull request that closes it. Edit the proposal to the option you choose and merge it; the planner then plans the change.
+When a slice is not ready (a vague rule, a missing number, no design frame), the planner opens a question issue with `sdd:needs-human` and, for a rule that must change, a draft proposal pull request that closes it. Edit the proposal to the option you choose and merge it, then `tick`; the planner plans the change.
+
+The reviewer blocks a pull request only for a violated specified rule (by ID), a regression, a security, data-loss or crash defect, or broken proof and scope rules, and reports every blocking finding in its first review. Behavior the specification does not define never blocks: the reviewer opens one `Spec gap:` issue with `sdd:needs-human`, the planner holds back slices of that requirement, and you answer it with a proposal like a planner question.
 
 `node .sdd/factory.ts status` prints the work items and the plan without acting; `node .sdd/factory.ts labels` creates the labels.
 
