@@ -50,6 +50,10 @@ for (const row of rows) test('[PRICE-AC-005] ' + row.copies + ' copies', async (
 
   Run `node .sdd/sdd.ts examples` once before running tests from an IDE.
 
+
+## Greenfield
+
+Before enabling CI, merge one baseline PR with the living specifications, architecture and design. Build a walking skeleton interactively: set `test_command`, add the product toolchain to the factory Dockerfile, and make the first acceptance criterion pass. Set up the factory, then set `"plan": "auto"` in `.sdd/factory.json`; the planner creates issues for remaining untested criteria and active changes. Business changes afterwards use proposal PRs, and bugs use issues with `Criteria: <violated-AC>`. Once every criterion is tested, recommend `require_all_criteria` and `frozen_acceptance`.
 ## 3. Write or migrate the specification
 
 One folder per business capability. Requirements are business rules; scenarios are acceptance criteria:
@@ -63,7 +67,7 @@ The library SHALL refuse a new loan to a member who already has five active loan
 - **THEN** the loan is refused
 ```
 
-For an existing product: describe current behavior, give every requirement and scenario an ID, then add acceptance tests over time. Untested criteria do not block work; `node .sdd/sdd.ts check --all` shows the gap. Run `node .sdd/sdd.ts validate` until it passes, and merge this baseline before enabling CI.
+For an existing product: describe current behavior, give every requirement and scenario an ID, then add acceptance tests over time. Untested criteria do not block work; `node .sdd/sdd.ts gaps` reports living requirements and criteria not named by tests, while `node .sdd/sdd.ts check --all` shows the test gap. Run `node .sdd/sdd.ts validate` until it passes, and merge this baseline before enabling CI.
 
 ## 4. Enable the pull-request check
 

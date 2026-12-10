@@ -6,7 +6,7 @@ import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { git, metadata, saveMetadata, catalogOf } from '../template/.sdd/core.ts';
-import { checkCommand, finish, newChange, rebase, status, ci, examplesCommand } from '../template/.sdd/lifecycle.ts';
+import { checkCommand, finish, gaps, newChange, rebase, status, ci, examplesCommand } from '../template/.sdd/lifecycle.ts';
 import { find, show, validate } from '../template/.sdd/sdd.ts';
 import { parseSpec, buildCatalog, checkContinuity, sameRequirements } from '../template/.sdd/requirements.ts';
 import { nextId } from '../template/.sdd/history.ts';
@@ -532,8 +532,31 @@ test('require_all_criteria makes untested criteria block; show lists outside ref
   assert.deepEqual((show(f.root, 'LOAN-BR-002') as { references: string[] }).references, ['LOAN-BR-001']);
 });
 
-/* ---------- tightening: protected proof, examples from the specification ---------- */
+test('gaps list the work main owes; check --require makes a work item\'s criteria block', () => {
+  const f = fixture({ prepare: root => legacyRule(root, '\n\n#### Scenario: [LOAN-AC-004] Suspended member checks status\n- **WHEN** a suspended member opens the account\n- **THEN** a person confirms the notice is shown\n- **MANUAL**: open the account page') });
+  const owed = gaps(f.root);
+  assert.equal(owed.testsConfigured, true);
+  assert.deepEqual(owed.changes, []);
+  assert.deepEqual(owed.requirements, [{ id: 'LOAN-BR-002', title: 'Suspension', capability: 'loan-policy', criteria: ['LOAN-AC-003'] }]);
+  // A rewritten requirement belongs to its change, not to the untested backlog.
+  f.restoreChange();
+  const spec = join(f.change, 'specs/loan-policy/spec.md');
+  writeFileSync(spec, read(spec) + '\n### Requirement: [LOAN-BR-002] Suspension\nThe system SHALL refuse loans to suspended members and say why.\n\n#### Scenario: [LOAN-AC-003] Suspended member\n- **WHEN** a suspended member borrows\n- **THEN** the loan is refused with the reason\n');
+  const withChange = gaps(f.root);
+  assert.deepEqual(withChange.changes, [{ change: 'raise-loan-limit', criteria: ['LOAN-AC-001', 'LOAN-AC-002', 'LOAN-AC-003'] }]);
+  assert.deepEqual(withChange.requirements, []);
 
+  const g = fixture({ prepare: root => legacyRule(root) });
+  assert.equal(checkCommand(g.root).result.result, 'pass');
+  const required = checkCommand(g.root, undefined, { require: ['LOAN-AC-003'] }).result;
+  assert.equal(required.result, 'fail');
+  assert.deepEqual(ids(required.failing), ['LOAN-AC-003']);
+  writeFileSync(g.tests, read(g.tests) + "test('[LOAN-AC-003] suspended member', () => assert.equal(true, true));\n");
+  assert.equal(checkCommand(g.root, undefined, { require: ['LOAN-AC-003'] }).result.result, 'pass');
+  assert.throws(() => checkCommand(g.root, undefined, { require: ['LOAN-AC-999'] }), /Unknown acceptance criterion LOAN-AC-999/);
+});
+
+/* ---------- tightening: protected proof, examples from the specification ---------- */
 test('editing the test of an unchanged rule is shown, and blocked in frozen mode; new tests are fine', () => {
   for (const frozen of [false, true]) {
     const f = fixture({ settings: { frozen_acceptance: frozen } });

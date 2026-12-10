@@ -25,7 +25,7 @@ Use `node .sdd/sdd.ts find "words"` and `show ID` to identify affected capabilit
 
 ## Start with a walking skeleton
 
-Make the first implementation a thin end-to-end slice that proves one acceptance criterion through the real product interface. Deliver it like any other change: proposal merged to `main`, then an implementation issue and pull request. Once every criterion has acceptance coverage, recommend `require_all_criteria: true` and `frozen_acceptance: true` in `.sdd/settings.json`.
+Make the first implementation a thin end-to-end slice that proves one acceptance criterion through the real product interface. Deliver it like any other change: proposal merged to `main`, then an implementation issue and pull request. After the walking skeleton and factory setup, set `"plan": "auto"` in `.sdd/factory.json` to let the planner deliver the remaining untested criteria. Once every criterion has acceptance coverage, recommend `require_all_criteria: true` and `frozen_acceptance: true` in `.sdd/settings.json`.
 
 ## Delegate
 

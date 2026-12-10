@@ -251,11 +251,11 @@ function item(entry: Entry, catalog: Catalog, verdict: Item['verdict']): Item {
   return { id: entry.id, title: entry.title, requirement: parent ? parent.id + ' ' + parent.title : undefined, capability: entry.capability, verdict };
 }
 
-type EvidenceOptions = { all?: boolean; changed: Set<string>; referenced: Set<string>; literal: Set<string>; pending: Set<string> };
+type EvidenceOptions = { all?: boolean; require?: Set<string>; changed: Set<string>; referenced: Set<string>; literal: Set<string>; pending: Set<string> };
 function acceptance(root: string, config: Settings, catalog: Catalog, options: EvidenceOptions) {
   const criteria = [...catalog.values()].filter(e => e.kind === 'AC');
   const all = options.all || config.require_all_criteria;
-  const required = criteria.filter(e => !e.manual && (all || options.changed.has(e.id) || options.referenced.has(e.id)));
+  const required = criteria.filter(e => !e.manual && (all || options.changed.has(e.id) || options.referenced.has(e.id) || options.require?.has(e.id)));
   writeExamples(root, catalog);
   const run = runTests(root, config);
   const available = run.ran && hasReports(root);
@@ -294,8 +294,8 @@ export function examplesCommand(root: string, id?: string) {
   return { path: EXAMPLES, criteria: writeExamples(root, catalog) };
 }
 
-/** The agent's main loop: are the business acceptance criteria met by the current code? */
-export function checkCommand(root: string, id?: string, options: { all?: boolean } = {}) {
+/** The agent's main loop: are the business acceptance criteria met by the current code? `require` names criteria a work item delivers. */
+export function checkCommand(root: string, id?: string, options: { all?: boolean; require?: string[] } = {}) {
   rootCheck(root);
   const config = settings(root);
   projectConfig(root);
@@ -316,6 +316,7 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
     hints.push(...unchangedTests(root, config, p.before, p.after, base)
       .map(ac => ac + ' wording changed but no test block naming it changed: make sure its test asserts the new rule'));
   }
+  for (const rid of options.require ?? []) check(catalog.get(rid)?.kind === 'AC', 'Unknown acceptance criterion ' + rid);
   // Rules changed anywhere on this branch (e.g. a change already archived here) count as changed too.
   for (const rid of changedIds(snapshotCatalog(commitSpecs(root, base)), catalog)) changed.add(rid);
   const moved = proofChanges(root, config, catalog, changed, base)
@@ -323,7 +324,9 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
   (config.frozen_acceptance ? errors : hints).push(...moved);
   const literal = referencedAcs(root, config);
   const referenced = new Set([...literal, ...referencedAcs(root, config, base)]);
-  const evidence = acceptance(root, config, catalog, { all: options.all, changed, referenced, literal, pending: pendingIds(root, id) });
+  const evidence = acceptance(root, config, catalog, {
+    all: options.all, require: new Set(options.require), changed, referenced, literal, pending: pendingIds(root, id),
+  });
   errors.push(...evidence.errors);
   const result = {
     result: errors.length ? 'fail' : 'pass',
@@ -342,6 +345,38 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
   mkdirSync(join(root, RESULTS), { recursive: true });
   writeFileSync(join(root, RESULTS, 'last-check.json'), JSON.stringify({ at: new Date().toISOString(), ...result }, null, 2));
   return { result, preview: p };
+}
+
+/**
+ * Work the main branch still owes, without running tests: active changes, and requirements whose automated
+ * criteria no test names yet. Requirements an active change rewrites are left to that change.
+ */
+export function gaps(root: string) {
+  rootCheck(root);
+  const config = settings(root);
+  projectConfig(root);
+  const catalog = catalogOf(root);
+  const tested = referencedAcs(root, config);
+  const active = changes(root).map(path => ({
+    change: nameOf(path), touched: touchedByDelta(path).touched,
+    criteria: [...new Set([...deltas(path).values()].flatMap(p => [...headingIds(read(p))]))].filter(rid => /-AC-\d+$/.test(rid)).sort(),
+  }));
+  const rewritten = new Set(active.flatMap(c => [...c.touched]));
+  const open = new Map<string, string[]>();
+  for (const entry of catalog.values()) {
+    if (entry.kind !== 'AC' || entry.manual || tested.has(entry.id) || !entry.parent || rewritten.has(entry.parent)) continue;
+    open.set(entry.parent, [...open.get(entry.parent) ?? [], entry.id]);
+  }
+  const requirements = [...open].map(([rid, criteria]) => {
+    const requirement = catalog.get(rid)!;
+    return { id: rid, title: requirement.title, capability: requirement.capability, criteria };
+  });
+  return {
+    testsConfigured: config.test_command.length > 0,
+    changes: active.map(({ change, criteria }) => ({ change, criteria })),
+    requirements,
+    untested: requirements.reduce((sum, r) => sum + r.criteria.length, 0),
+  };
 }
 
 export function finish(root: string, id: string, confirmTests = false) {

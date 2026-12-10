@@ -29,11 +29,11 @@ Change: <change-id>
 Depends on: #<issue-number>, #<issue-number>
 ```
 
-Omit `Depends on:` when there are no dependencies. Add `sdd:ready` only after the human says to start.
+Omit `Depends on:` when there are no dependencies. Add `sdd:ready` only after the human says to start. When `.sdd/factory.json` has `"plan": "auto"`, the planner creates the issue after the proposal merges; otherwise create it as above.
 
 ## Handle product feedback
 
-- If tested behavior differs from the specification, file a bug issue without a `Change:` line.
+- If tested behavior differs from the specification, file a bug issue with `Criteria: <violated-AC>` and no `Change:` line.
 - If the specification is wrong or missing a rule, propose a new change; do not silently alter the existing contract.
 
 ## Delegate

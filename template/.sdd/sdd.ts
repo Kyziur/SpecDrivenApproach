@@ -9,7 +9,7 @@ import {
 } from './core.ts';
 import { check, headingIds, lookup, references, requirementId, search, visibleLines } from './requirements.ts';
 import { nextId, touchedByDelta } from './history.ts';
-import { bounded, checkCommand, ci, examplesCommand, finish, newChange, rebase, status } from './lifecycle.ts';
+import { bounded, checkCommand, ci, examplesCommand, finish, gaps, newChange, rebase, status } from './lifecycle.ts';
 
 function purposeOf(path: string): string {
   const lines = visibleLines(read(path));
@@ -94,6 +94,7 @@ Understand the business
 
 Change code only (refactor, fix, rewrite)
   check [--all]              run acceptance tests; list business criteria that fail
+  check --require ID,...     also require these criteria (a work item that delivers them)
 
 Change the business
   new CHANGE                 start an OpenSpec change (proposal, requirement delta, tasks)
@@ -104,6 +105,7 @@ Change the business
                              base; re-anchor once they are merged into the delta
 
 Other
+  gaps                       work main still owes: active changes, criteria no test names yet
   next-id DOMAIN KIND        next free ID, e.g. next-id LOAN AC
   examples [CHANGE]          write scenario example tables to .sdd/examples.json (check does this too)
   validate                   validate all living specs
@@ -133,7 +135,7 @@ export function main(argv = process.argv.slice(2)) {
       args, allowPositionals: true,
       options: {
         base: { type: 'string' }, all: { type: 'boolean' }, 'report-only': { type: 'boolean' }, limit: { type: 'string' },
-        resolved: { type: 'boolean' }, 'confirm-tests': { type: 'boolean' },
+        resolved: { type: 'boolean' }, 'confirm-tests': { type: 'boolean' }, require: { type: 'string', multiple: true },
       },
     });
     const [command, ...rest] = positionals;
@@ -151,12 +153,14 @@ export function main(argv = process.argv.slice(2)) {
       case 'show': out = show(root, one()); break;
       case 'new': out = newChange(root, one(), values.base); break;
       case 'check': {
-        check(rest.length <= 1, 'Usage: sdd check [CHANGE] [--all]');
-        const { result } = checkCommand(root, rest[0], { all: values.all });
+        check(rest.length <= 1, 'Usage: sdd check [CHANGE] [--all] [--require ID,...]');
+        const require = (values.require ?? []).flatMap(v => v.split(/[\s,]+/)).filter(Boolean);
+        const { result } = checkCommand(root, rest[0], { all: values.all, require });
         out = result;
         failed = result.result !== 'pass';
         break;
       }
+      case 'gaps': out = gaps(root); break;
       case 'finish': out = finish(root, one(), values['confirm-tests']); break;
       case 'rebase': out = rebase(root, one(), values.base, values.resolved); break;
       case 'next-id':
