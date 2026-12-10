@@ -113,13 +113,13 @@ On your computer, in the product:
 
    | Placeholder | Value |
    | --- | --- |
-   | `REPLACE_PRODUCT` | Short lowercase product name, unique on this Hub, e.g. `imager`: triggers become `sdd-imager-deliver`, `sdd-imager-review`, `sdd-imager-dispatch` |
+   | `REPLACE_PRODUCT` | Short lowercase product name, unique on this Hub, e.g. `imager`: triggers become `sdd-imager-deliver`, `sdd-imager-review`, `sdd-imager-plan`, `sdd-imager-dispatch` |
    | `REPLACE_DAEMON` | Daemon slug as shown in Hub → **Daemons** (step 4) |
    | `REPLACE_REPOSITORY_NAME` | Repository name, e.g. `my-product` (the clone is `/workspace/<name>`) |
    | `REPLACE_REPOSITORY` | `<owner>/<repository>` |
    | `REPLACE_GITHUB_CONNECTION` | Connection slug from Hub → **Integrations** |
 
-   Models and thinking levels are set under `agent:` in `sdd-deliver.yml` (developer) and `sdd-review.yml` (reviewer); keep the reviewer on a different model. The dispatcher cadence is `rule:` in `sdd-dispatch.yml` (default every two hours).
+   Models and thinking levels are set under `agent:` in `sdd-deliver.yml` (developer), `sdd-review.yml` (reviewer), and `sdd-plan.yml` (planner); keep the reviewer on a different model. The dispatcher cadence is `rule:` in `sdd-dispatch.yml` (default every two hours).
 3. Create the labels: `node .sdd/factory.ts labels`.
 4. Commit and push to `main`.
 5. Recommended: protect `main` (**Settings → Branches** or **Rules**): require the `sdd` check and up-to-date branches; add CODEOWNERS for `.github/`, `.sdd/` and `.paseo/`. On a private repository of a free personal account GitHub may not offer branch protection; the factory then still merges only approved pull requests with passing checks, but people with push access are not restricted.
@@ -145,11 +145,11 @@ exit
 
 `--dry-run` validates every trigger against the daemon (provider, model, mode). The GitHub connection slug is checked only when a run starts.
 
-**Success:** `deploy` lists the product's three triggers (`sdd-<product>-deliver`, `-review`, `-dispatch`); Hub → **Triggers** shows them next to other products' triggers.
+**Success:** `deploy` lists the product's four triggers (`sdd-<product>-deliver`, `-review`, `-plan`, `-dispatch`); Hub → **Triggers** shows them next to other products' triggers.
 
 ## 8. First run
 
-1. Create an issue for a change that is already on `main` (a merged proposal) with the line `Change: <change-id>` in its body, or a bug without that line. Add the label `sdd:ready`.
+1. Either create an issue for a change already on `main` (a merged proposal) with `Change: <change-id>`, or a bug with `Criteria: <violated-AC>` (or neither line for a bug restoring specified behavior); add `sdd:ready`. Or set `"plan": "auto"` in `.sdd/factory.json` and start a tick to let the planner create issues.
 2. Start a dispatcher tick instead of waiting for the schedule, on your computer in the product:
 
    ```console
@@ -179,7 +179,7 @@ exit
 | Update SDD (and OpenSpec) | Pull or check out a newer release in `<sda>`, then in the product `node <sda>/bin/sdd.mjs update .`, `npm ci --prefix .sdd`, `node .sdd/sdd.ts validate` and `check`, and merge it as a pull request. Factory worktrees install the new version by themselves; then `docker compose up -d --build` in `.paseo/factory` so the daemon gets the new OMP defaults. |
 | Upgrade OMP, Paseo or FigCraft in the container | Change `OMP_VERSION` / `PASEO_VERSION` / `FIGCRAFT_VERSION` in `Dockerfile`, `docker compose up -d --build`. Logins and clones live in volumes and stay. |
 | Change OMP settings of the agents | Edit `.paseo/factory/omp-settings.json` (only what differs from SDD's defaults), then `docker compose restart` in `.paseo/factory`. The log shows `omp-settings: applied N settings (M from omp-settings.json)`. |
-| Remove the product's factory | Set `enabled: false` in all three triggers and deploy, then `docker compose down` in `.paseo/factory` (`-v` also deletes the agent login and the clone), and remove the repository from the App installation. |
+| Remove the product's factory | Set `enabled: false` in all four triggers and deploy, then `docker compose down` in `.paseo/factory` (`-v` also deletes the agent login and the clone), and remove the repository from the App installation. |
 
 When upgrading a product that used FigCraft snapshots, update its `docs/design/README.md` and any generated `.omp/agents/designer.md` and `.omp/agents/design-reviewer.md` instructions to match the new templates while keeping local customizations. `update` does not overwrite these user-owned files. Replace snapshot links in active proposals with source and frame references; remove obsolete review PNGs only if no remaining documents refer to them. Keep shipped assets.
 
@@ -196,6 +196,7 @@ When upgrading a product that used FigCraft snapshots, update its `docs/design/R
 | `still has REPLACE_* placeholders` from `factory.ts` | Step 6 was skipped for a trigger file. |
 | Daemon restarts, log shows `omp-settings: cannot set <key>` | Unknown key or invalid value in `omp-settings.json`. List valid keys with their types: `docker run --rm --entrypoint omp <COMPOSE_PROJECT_NAME>-daemon config list`. Fix the file, then `docker compose restart`. |
 | An issue got `sdd:needs-human` without a pull request | The developer run ended without one and is not retried. Read the run in Hub → **Activity**, fix the cause, then remove `sdd:needs-human` and add `sdd:ready`. An issue stopped by SDD 0.5.0 also kept `sdd:in-progress`: remove that label too. |
+| Planner does not start | Check that `plan` is `"auto"`, `test_command` is configured, the `sdd:ready` / `sdd:in-progress` queue is below `2 × max_parallel`, and there is unplanned work: `node .sdd/factory.ts unplanned`. |
 
 ## Not verified
 

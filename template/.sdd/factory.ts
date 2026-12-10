@@ -16,7 +16,9 @@ export type Config = {
   stale_hours: number;
   merge: 'auto' | 'human';
   humans: string[];
-  triggers: { deliver: string; review: string };
+  /** `auto`: the dispatcher starts the planner when main owes work and the queue is short. */
+  plan: 'off' | 'auto';
+  triggers: { deliver: string; review: string; plan?: string };
 };
 export type Comment = { id: string; author: string; body: string; createdAt: string };
 export type Checks = 'pass' | 'fail' | 'pending' | 'none';
@@ -30,7 +32,14 @@ export type Pull = {
   labels: string[]; body: string; comments: Comment[]; checks: Checks;
 };
 export type Issue = { number: number; labels: string[]; body: string; updatedAt: string };
-export type State = { issues: Issue[]; pulls: Pull[]; closed: Set<number>; now: Date };
+/** Output of `sdd gaps` on main: active changes, and requirements whose automated criteria no test names yet. */
+export type Work = {
+  testsConfigured: boolean;
+  changes: { change: string; criteria: string[] }[];
+  requirements: { id: string; title: string; capability: string; criteria: string[] }[];
+};
+/** `issues` are all open issues; `work` and `head` (main's commit) are gathered only when planning is on. */
+export type State = { issues: Issue[]; pulls: Pull[]; closed: Set<number>; now: Date; work?: Work; head?: string };
 export type Action =
   | { kind: 'merge'; pr: number; reason: string }
   | { kind: 'run'; trigger: string; inputs: Record<string, number>; key: string; reason: string }
@@ -64,12 +73,17 @@ export function readConfig(root: string): Config {
   if (data.version !== 1) throw new Error('Unsupported factory.json version');
   if (data.merge !== 'auto' && data.merge !== 'human') throw new Error('merge must be "auto" or "human"');
   if (!Array.isArray(data.humans) || data.humans.some(h => typeof h !== 'string')) throw new Error('humans must be GitHub logins');
+  const planning = data.plan ?? 'off';
+  if (planning !== 'off' && planning !== 'auto') throw new Error('plan must be "off" or "auto"');
   return {
-    version: 1, merge: data.merge, humans: data.humans,
+    version: 1, merge: data.merge, humans: data.humans, plan: planning,
     max_parallel: positive(data.max_parallel, 'max_parallel'),
     max_review_rounds: positive(data.max_review_rounds, 'max_review_rounds'),
     stale_hours: positive(data.stale_hours, 'stale_hours'),
-    triggers: { deliver: triggerFile(root, 'sdd-deliver').name, review: triggerFile(root, 'sdd-review').name },
+    triggers: {
+      deliver: triggerFile(root, 'sdd-deliver').name, review: triggerFile(root, 'sdd-review').name,
+      ...(planning === 'auto' ? { plan: triggerFile(root, 'sdd-plan').name } : {}),
+    },
   };
 }
 
@@ -77,7 +91,7 @@ export function readConfig(root: string): Config {
  * Name and working directory of one of the product's triggers. Hub trigger names are unique per organization,
  * so each product names its triggers itself (`sdd-<product>-deliver`); the file names stay fixed.
  */
-export function triggerFile(root: string, file: 'sdd-deliver' | 'sdd-review' | 'sdd-dispatch') {
+export function triggerFile(root: string, file: 'sdd-deliver' | 'sdd-review' | 'sdd-plan' | 'sdd-dispatch') {
   const path = '.paseo/triggers/' + file + '.yml';
   const text = readFileSync(join(root, path), 'utf8');
   const name = text.match(/^name:\s*(\S+)/m)?.[1];
@@ -91,6 +105,33 @@ export function triggerFile(root: string, file: 'sdd-deliver' | 'sdd-review' | '
 export function dependencies(body: string): number[] {
   const line = body.match(/^\s*Depends on:(.*)$/im)?.[1] ?? '';
   return [...line.matchAll(/#(\d+)/g)].map(m => Number(m[1]));
+}
+
+/** The OpenSpec change an issue delivers (`Change: id`). */
+export function changeOf(body: string): string | undefined {
+  return body.match(/^\s*Change:\s*([a-z0-9][a-z0-9-]*)\s*$/im)?.[1];
+}
+
+/** Acceptance criteria an issue delivers or proves (`Criteria: LOAN-AC-001, LOAN-AC-002`). */
+export function criteriaOf(body: string): string[] {
+  const line = body.match(/^\s*Criteria:(.*)$/im)?.[1] ?? '';
+  return line.match(/\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-AC-\d{3,}\b/g) ?? [];
+}
+
+/** Work on main that no open issue names yet, whatever the issue's labels. */
+export function unplanned(issues: Issue[], work: Work) {
+  const changes = new Set(issues.map(i => changeOf(i.body)));
+  const claimed = new Set(issues.flatMap(i => criteriaOf(i.body)));
+  return {
+    changes: work.changes.filter(c => !changes.has(c.change)),
+    requirements: work.requirements.map(r => ({ ...r, criteria: r.criteria.filter(id => !claimed.has(id)) })).filter(r => r.criteria.length),
+  };
+}
+
+/** Rolling-wave planning: keep about two issues per developer slot queued, no more. */
+export function planSlots(state: State, config: Config): number {
+  const queued = state.issues.filter(i => (i.labels.includes(LABELS.ready) || i.labels.includes(LABELS.inProgress)) && !i.labels.includes(LABELS.human));
+  return Math.max(0, 2 * config.max_parallel - queued.length);
 }
 
 /** The issue a pull request closes (`Closes #N`, `Fixes #N` or `Resolves #N`). */
@@ -205,6 +246,18 @@ export function plan(state: State, config: Config): Action[] {
     actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.inProgress], remove: [LABELS.ready],
       reason: `#${issue.number}: started` });
   }
+
+  // Plan: main owes work no open issue names, and the queue is short. One planner per main commit; a planner
+  // that died is retried in the next stale_hours window.
+  if (config.plan === 'auto' && config.triggers.plan && state.work?.testsConfigured && state.head) {
+    const room = planSlots(state, config);
+    const todo = unplanned(state.issues, state.work);
+    const owed = todo.changes.length + todo.requirements.length;
+    if (room > 0 && owed) {
+      actions.push({ kind: 'run', trigger: config.triggers.plan, inputs: { slots: room }, key: key('plan', short(state.head)),
+        reason: `main ${short(state.head)}: ${todo.changes.length} changes and ${todo.requirements.length} requirements without an issue` });
+    }
+  }
   return actions;
 }
 
@@ -232,13 +285,15 @@ export function checksOf(rollup: GhCheck[]): Checks {
   return 'pass';
 }
 
-export function gather(cwd: string, now = new Date()): State {
-  const issues = new Map<number, Issue>();
-  for (const label of [LABELS.ready, LABELS.inProgress]) {
-    const list = JSON.parse(gh(cwd, 'issue', 'list', '--state', 'open', '--label', label, '--limit', '200',
-      '--json', 'number,labels,body,updatedAt')) as { number: number; labels: { name: string }[]; body: string; updatedAt: string }[];
-    for (const i of list) issues.set(i.number, { number: i.number, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt });
-  }
+/**
+ * Read the factory's state from GitHub. With `work`, also what main owes (`sdd gaps` in `cwd`, which the
+ * dispatcher trigger fast-forwards to main first) and main's commit.
+ */
+export function gather(cwd: string, now = new Date(), work = false): State {
+  // All open issues: any of them may name work (`Change:`, `Criteria:`), whatever its labels.
+  const list = JSON.parse(gh(cwd, 'issue', 'list', '--state', 'open', '--limit', '1000',
+    '--json', 'number,labels,body,updatedAt')) as { number: number; labels: { name: string }[]; body: string; updatedAt: string }[];
+  const issues = new Map<number, Issue>(list.map(i => [i.number, { number: i.number, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt }]));
   const raw = JSON.parse(gh(cwd, 'pr', 'list', '--state', 'open', '--label', LABELS.factory, '--limit', '100',
     '--json', 'number,author,headRefOid,isDraft,mergeable,mergeStateStatus,labels,body')) as {
     number: number; author: { login: string; is_bot?: boolean }; headRefOid: string; isDraft: boolean;
@@ -277,16 +332,24 @@ export function gather(cwd: string, now = new Date()): State {
     };
   });
   const closed = new Set<number>();
-  for (const n of new Set([...issues.values()].flatMap(i => dependencies(i.body)))) {
+  const ready = [...issues.values()].filter(i => i.labels.includes(LABELS.ready));
+  for (const n of new Set(ready.flatMap(i => dependencies(i.body)))) {
     if (issues.has(n)) continue;
-    const { state } = JSON.parse(gh(cwd, 'issue', 'view', String(n), '--json', 'state')) as { state: string };
-    if (state === 'CLOSED') closed.add(n);
+    const { state: issueState } = JSON.parse(gh(cwd, 'issue', 'view', String(n), '--json', 'state')) as { state: string };
+    if (issueState === 'CLOSED') closed.add(n);
   }
-  return { issues: [...issues.values()], pulls, closed, now };
+  const state: State = { issues: [...issues.values()], pulls, closed, now };
+  if (work) {
+    state.work = JSON.parse(run(process.execPath, [join(cwd, '.sdd/sdd.ts'), 'gaps'], cwd)) as Work;
+    state.head = run('git', ['rev-parse', 'HEAD'], cwd).trim();
+  }
+  return state;
 }
 
+/** Perform the actions; count failures and merges (a merge changes main, so the caller ticks again). */
 export function apply(cwd: string, actions: Action[], log: (line: string) => void) {
   let failures = 0;
+  let merged = 0;
   for (const action of actions) {
     try {
       if (action.kind === 'merge') gh(cwd, 'pr', 'merge', String(action.pr), '--squash', '--delete-branch');
@@ -297,13 +360,14 @@ export function apply(cwd: string, actions: Action[], log: (line: string) => voi
         gh(cwd, action.target, 'edit', String(action.number),
           ...action.add.flatMap(l => ['--add-label', l]), ...action.remove.flatMap(l => ['--remove-label', l]));
       } else gh(cwd, action.target, 'comment', String(action.number), '--body', action.body);
+      if (action.kind === 'merge') merged++;
       log('ok   ' + describe(action));
     } catch (error) {
       failures++;
       log('FAIL ' + describe(action) + ': ' + errorText(error).slice(0, 500));
     }
   }
-  return failures;
+  return { failures, merged };
 }
 
 function describe(action: Action): string {
@@ -325,22 +389,26 @@ export function syncProfiles(root: string, configPath: string) {
 }
 
 /**
- * Start the Hub's dispatcher trigger now, from the computer running the factory daemon (for example as a Paseo
- * workspace script). Container, working directory and trigger name come from the files that define them.
+ * Start the Hub's dispatcher trigger now. From the computer running the factory daemon (for example as a Paseo
+ * workspace script) it enters the daemon container; with `here`, a factory run inside the container starts it
+ * directly when it ends. Container, working directory and trigger name come from the files that define them.
  */
-export function tick(root: string) {
+export function tick(root: string, here = false) {
+  const { name, cwd } = triggerFile(root, 'sdd-dispatch');
+  if (here) return run('paseo', ['hub', 'run', name, '--json'], root);
   const env = readFileSync(join(root, '.paseo/factory/.env'), 'utf8');
   const project = env.match(/^COMPOSE_PROJECT_NAME=(.+)$/m)?.[1].trim();
   if (!project) throw new Error('COMPOSE_PROJECT_NAME missing in .paseo/factory/.env');
-  const { name, cwd } = triggerFile(root, 'sdd-dispatch');
   return run('docker', ['exec', '--user', 'paseo', '-w', cwd, `${project}-daemon-1`, 'paseo', 'hub', 'run', name], root);
 }
 
 const USAGE = `factory COMMAND (run from the product root)
 
-  dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale (docs/factory.md)
-  tick                   start the product's dispatcher trigger in Hub now (on the computer running the factory daemon)
+  dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale, plan (docs/factory.md)
+  tick [--here]          start the product's dispatcher trigger in Hub now: on the computer running the factory
+                         daemon, or --here inside its container (factory runs do this when they end)
   status                 work items and factory pull requests as JSON
+  unplanned              work main owes that no open issue names yet, and free planning slots, as JSON
   labels                 create or update the factory labels on GitHub
   profiles [--config P]  merge .paseo/profiles.json into the Paseo daemon config (default ~/.paseo/config.json)`;
 
@@ -349,25 +417,45 @@ export function main(argv = process.argv.slice(2)) {
   const [command, ...rest] = argv;
   try {
     if (command === 'dispatch') {
-      const actions = plan(gather(root), readConfig(root));
+      const config = readConfig(root);
+      const actions = plan(gather(root, new Date(), config.plan === 'auto'), config);
       if (rest.includes('--dry-run')) {
         console.log(JSON.stringify(actions, null, 2));
         return 0;
       }
       if (!actions.length) console.log('Nothing to do.');
-      return apply(root, actions, line => console.log(line)) ? 1 : 0;
+      const { failures, merged } = apply(root, actions, line => console.log(line));
+      // A merge closes issues and moves main: dependents may start and the planner may have new work. Nothing else
+      // would tick until the schedule, so start the next tick now.
+      if (merged) {
+        try {
+          tick(root, true);
+          console.log('ok   tick after ' + merged + ' merge(s)');
+        } catch (error) {
+          console.log('FAIL tick after merge: ' + errorText(error).slice(0, 500));
+        }
+      }
+      return failures ? 1 : 0;
     }
     if (command === 'status') {
-      const state = gather(root);
+      const config = readConfig(root);
+      const state = gather(root, new Date(), config.plan === 'auto');
+      const todo = state.work && unplanned(state.issues, state.work);
       console.log(JSON.stringify({
-        issues: state.issues.map(i => ({ number: i.number, labels: i.labels })),
+        issues: state.issues.filter(i => i.labels.some(l => l.startsWith('sdd:'))).map(i => ({ number: i.number, labels: i.labels })),
         pulls: state.pulls.map(p => ({ number: p.number, issue: closedIssue(p.body), labels: p.labels, checks: p.checks, head: p.headSha.slice(0, 12) })),
-        plan: plan(state, readConfig(root)),
+        ...(todo ? { unplanned: { changes: todo.changes.length, requirements: todo.requirements.length, slots: planSlots(state, config) } } : {}),
+        plan: plan(state, config),
       }, null, 2));
       return 0;
     }
+    if (command === 'unplanned') {
+      const state = gather(root, new Date(), true);
+      console.log(JSON.stringify({ slots: planSlots(state, readConfig(root)), ...unplanned(state.issues, state.work!) }));
+      return 0;
+    }
     if (command === 'tick') {
-      process.stdout.write(tick(root));
+      process.stdout.write(tick(root, rest.includes('--here')));
       return 0;
     }
     if (command === 'labels') {

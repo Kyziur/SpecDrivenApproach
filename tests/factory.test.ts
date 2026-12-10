@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { checksOf, closedIssue, dependencies, LABELS, plan } from '../template/.sdd/factory.ts';
-import type { Action, Comment, Config, Issue, Pull, State } from '../template/.sdd/factory.ts';
+import { changeOf, checksOf, closedIssue, criteriaOf, dependencies, LABELS, plan } from '../template/.sdd/factory.ts';
+import type { Action, Comment, Config, Issue, Pull, State, Work } from '../template/.sdd/factory.ts';
 
 const BOT = 'factory-bot';
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
 const config: Config = {
-  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, merge: 'auto', humans: ['owner'],
+  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, merge: 'auto', humans: ['owner'], plan: 'off',
   triggers: { deliver: 'sdd-deliver', review: 'sdd-review' },
 };
 const now = new Date('2026-12-06T12:00:00Z');
@@ -131,6 +131,43 @@ test('check rollups map to one state', () => {
   assert.equal(checksOf([{ status: 'completed', conclusion: 'success' }, { state: 'success' }]), 'pass');
   assert.equal(checksOf([{ status: 'completed', conclusion: 'success' }, { state: 'pending' }]), 'pending');
   assert.equal(checksOf([{ status: 'in_progress', conclusion: '' }, { state: 'error' }]), 'fail');
+});
+
+test('issues name the work they deliver: a change or acceptance criteria', () => {
+  assert.equal(changeOf('Summary\nChange: raise-loan-limit\nDepends on: #2'), 'raise-loan-limit');
+  assert.equal(changeOf('Changes: none'), undefined);
+  assert.deepEqual(criteriaOf('Criteria: LOAN-AC-001, LOAN-AC-002\nSee LOAN-AC-009'), ['LOAN-AC-001', 'LOAN-AC-002']);
+  assert.deepEqual(criteriaOf('No line'), []);
+});
+
+test('the planner starts when main owes work no open issue names, keeping about two issues per slot queued', () => {
+  const planning: Config = { ...config, plan: 'auto', triggers: { ...config.triggers, plan: 'sdd-plan' } };
+  const work: Work = {
+    testsConfigured: true,
+    changes: [{ change: 'raise-loan-limit', criteria: ['LOAN-AC-001'] }],
+    requirements: [
+      { id: 'LOAN-BR-002', title: 'Suspension', capability: 'loan-policy', criteria: ['LOAN-AC-003', 'LOAN-AC-004'] },
+      { id: 'MEM-BR-001', title: 'Join', capability: 'membership', criteria: ['MEM-AC-001'] },
+    ],
+  };
+  const head = 'c'.repeat(40);
+  const planner = (actions: Action[]) => actions.filter(a => a.kind === 'run' && a.trigger === 'sdd-plan');
+  // One in progress, one question waiting for a person: 3 of 4 queue places are free.
+  const issues = [issue(1, [LABELS.inProgress], 'Criteria: MEM-AC-001'), issue(2, [LABELS.human], 'Criteria: LOAN-AC-003')];
+  const first = planner(plan(state({ issues, work, head }), planning));
+  assert.deepEqual(first.map(a => a.kind === 'run' && a.inputs), [{ slots: 3 }]);
+  // The same main commit gives the same key, so a tick after the planner ends does not plan twice.
+  const later = planner(plan(state({ issues, work, head, now: new Date('2026-12-06T12:30:00Z') }), planning));
+  assert.equal(first[0].kind === 'run' && first[0].key, later[0].kind === 'run' && later[0].key);
+  const merged = planner(plan(state({ issues, work, head: 'd'.repeat(40) }), planning));
+  assert.notEqual(first[0].kind === 'run' && first[0].key, merged[0].kind === 'run' && merged[0].key);
+
+  const covered = [...issues, issue(3, [LABELS.ready], 'Change: raise-loan-limit'), issue(4, [], 'Criteria: LOAN-AC-004')];
+  assert.deepEqual(planner(plan(state({ issues: covered, work, head }), planning)), [], 'every piece of work has an open issue');
+  const full = [1, 2, 3, 4].map(n => issue(n, [LABELS.ready]));
+  assert.deepEqual(planner(plan(state({ issues: full, work, head }), planning)), [], 'the queue is full');
+  assert.deepEqual(planner(plan(state({ issues, work: { ...work, testsConfigured: false }, head }), planning)), [], 'no test command yet');
+  assert.deepEqual(planner(plan(state({ issues, work, head }), config)), [], 'planning is off');
 });
 
 const daemon = await import('../template/.paseo/factory/configure-daemon.mjs' as string);

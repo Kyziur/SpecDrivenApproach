@@ -1,4 +1,4 @@
-# SpecDrivenApproach — business-first SDD v0.5.2
+# SpecDrivenApproach — business-first SDD v0.6.0
 
 Let coding agents rebuild and evolve a product while the business stays under control.
 
@@ -27,12 +27,13 @@ Ask in plain language. The installed skill (`.agents/skills/sdd/SKILL.md`, copie
 | Code changes, business does not (refactor, fix, rewrite from scratch) | No artifacts. Change code, run `check` until every tested criterion passes |
 | Business rule or process changes | `new CHANGE` → proposal, requirement delta, tasks → acceptance tests → `check CHANGE` → `finish CHANGE` |
 | Planning only | A proposal pull request contains the change folder and any design source and references needed for review |
+| Deliver or prove specified criteria | An issue with `Criteria: ID[, ID…]` (bug, or a slice of a baseline spec): tests for those criteria, then code; `check --require ID…` until green. With `plan: "auto"` the factory's planner creates these issues |
 
 Rewrite example: delete `src/`, keep the acceptance tests, ask the agent to implement the product from the specification. `check` lists every failing criterion with its business rule; the agent works until it is green.
 
 ## Agent factory
 
-The factory delivers OpenSpec changes as pull requests, with a different agent reviewing each change and a deterministic dispatcher managing GitHub state. [The agent factory guide](docs/factory.md) explains roles, work state and limits; setting it up has a part [once per computer](docs/factory-setup-computer.md) (Hub, GitHub App) and a part [per product](docs/factory-setup-product.md) (daemon in Docker, triggers, first run).
+The factory delivers OpenSpec changes and untested living-spec criteria as pull requests, with a different agent reviewing each change and a deterministic dispatcher managing GitHub state. The planner turns unplanned work into ready issues. [The agent factory guide](docs/factory.md) explains roles, work state and limits; setting it up has a part [once per computer](docs/factory-setup-computer.md) (Hub, GitHub App) and a part [per product](docs/factory-setup-product.md) (daemon in Docker, triggers, first run).
 
 ## Commands
 
@@ -44,6 +45,8 @@ Run as `node .sdd/sdd.ts <command>` from the product root. Output is compact JSO
 | `find "words"` | Capabilities and requirements matching words (metadata only) |
 | `show ID` / `show CAPABILITY` / `show CHANGE` | One rule with scenarios, a capability outline, or a change |
 | `check [--all]` | Run acceptance tests; report criteria that fail, are missing or untested |
+| `gaps` | List active changes, living requirements with automated criteria not named by tests, and untested count; does not run tests |
+| `check [CHANGE] --require ID[,ID…]` | Require the listed criteria; missing or failing tests fail the check |
 | `new CHANGE` | Start an OpenSpec change anchored to the base branch |
 | `check CHANGE` | Check code against the specs as they will be after the change |
 | `finish CHANGE` | Check, then archive the change into the living specs |

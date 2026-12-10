@@ -2,7 +2,7 @@
 
 Agents deliver a product the way a development team does: a developer takes a ready work item, implements it with acceptance tests, opens a pull request, and another agent reviews it before it reaches the main branch. You act as product owner, analyst, architect and final tester: you decide what is built, the factory builds it, and you look at the result when you choose to.
 
-The factory adds no new source of truth. Requirements stay in `openspec/specs`, acceptance tests prove them, and `sdd check` / `sdd ci` remain the gate. GitHub issues, pull requests and labels hold the work state, so every agent is stateless and every step is visible on GitHub.
+The factory adds no new source of truth. Everything on `main` is the source: living requirements in `openspec/specs`, active changes, and acceptance tests proving them. GitHub issues, pull requests and labels hold the work state, so every agent is stateless and every step is visible on GitHub. The planner finds unplanned work from the specs and tests and turns it into ready issues; developers implement only work whose specification is already on `main`.
 
 ## Roles
 
@@ -13,21 +13,22 @@ The factory adds no new source of truth. Requirements stay in `openspec/specs`, 
 | Designer | You with an interactive agent (any design tool) | `sdd-design` | Frames named with AC IDs, referenced by source and frame in `design.md` |
 | Developer | Factory agent (`sdd-deliver` trigger) | `sdd-deliver` | Pull request: code, acceptance tests, archived change, green `check` |
 | Reviewer | Factory agent (`sdd-review` trigger), a different model | `sdd-review` | Review comment with a verdict on the exact head commit |
+| Planner | Factory agent (`sdd-<product>-plan` trigger) | `sdd-plan` | Ready issues and questions |
 | Dispatcher | `node .sdd/factory.ts dispatch` on a schedule | — | Labels, runs, merges; deterministic, no model decisions |
 
-Requirements are written one change at a time on `main` (proposal pull requests), so requirement IDs never collide. Developers only implement changes that are already on `main`.
+Requirements are written one change at a time on `main` (proposal pull requests), so requirement IDs never collide. The planner uses `main` as its source: active changes are work, as are living automated acceptance criteria not yet named by a test. Developers only implement changes that are already on `main`.
 
 ## Work state on GitHub
 
-A **work item** is an issue. Its body names the change it delivers and what it waits for:
+A **work item** is an issue. Its body names the change it delivers, criteria it delivers or proves, and what it waits for:
 
 ```markdown
 Change: raise-loan-limit
+Criteria: LOAN-AC-001, LOAN-AC-002
 Depends on: #12, #14
 ```
 
-A bug fix that restores specified behavior has no `Change:` line.
-
+`Change:` delivers an OpenSpec change. `Criteria:` delivers or proves criteria already in living specs: greenfield baseline criteria, brownfield untested criteria, or a bug fix that violates them. An issue with neither line is still a bug fix restoring specified behavior. `Depends on:` is optional.
 | Label | Set by | Meaning |
 | --- | --- | --- |
 | `sdd:ready` | You | Start this issue when its dependencies are closed and a slot is free |
@@ -60,7 +61,15 @@ If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` wi
 6. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human` instead of `sdd:in-progress` and frees its slot; remove `sdd:needs-human` and add `sdd:ready` to start it again.
 7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
 
+8. **Plan.** When `plan: "auto"` and `test_command` is configured, count open issues labeled `sdd:ready` or `sdd:in-progress` (excluding `sdd:needs-human`). If the count is below `2 × max_parallel` and `node .sdd/factory.ts unplanned` reports work, start the planner with `slots` equal to `2 × max_parallel − queued`. Work named by any open issue's `Change:` or `Criteria:` is already planned, regardless of labels.
+
 Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a run that died without leaving its marker is retried in the next window.
+
+`node .sdd/factory.ts unplanned` prints the planner's JSON work list. It reports active changes and living requirements with automated criteria not named by tests; requirements modified or removed by an active change are left to that change. MANUAL-only requirements are not included.
+
+Runs start a dispatcher tick when they end, so the flow need not wait for the two-hour schedule. The developer, reviewer and planner use `node .sdd/factory.ts tick --here` from inside the factory container, and a tick that merged a pull request starts the next tick itself, so dependent issues and new work on `main` start at once. The schedule remains a safety net: if a run cannot start the tick, the schedule catches up.
+
+When a slice is not ready (a vague rule, a missing number, no design frame), the planner opens a question issue with `sdd:needs-human` and, for a rule that must change, a draft proposal pull request that closes it. Edit the proposal to the option you choose and merge it; the planner then plans the change.
 
 `node .sdd/factory.ts status` prints the work items and the plan without acting; `node .sdd/factory.ts labels` creates the labels.
 
@@ -74,10 +83,12 @@ Settings live in `.sdd/factory.json`:
   "stale_hours": 6,
   "merge": "auto",
   "humans": ["your-github-login"]
-}
+  "merge": "auto",
+  "plan": "off",
+  "humans": ["your-github-login"]
 ```
 
-The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml` and `sdd-review.yml`.
+The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml`, `sdd-review.yml` and, with `plan: "auto"`, `sdd-plan.yml`; factory runs start `sdd-dispatch.yml` when they end.
 
 ### Factory settings
 
@@ -89,6 +100,7 @@ The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml` an
 | `stale_hours` | `6` | Hours an `sdd:in-progress` issue may go without an open factory pull request before the dispatcher hands it back to you (`sdd:needs-human`, slot freed). For open pull requests it is also the window after which a review, fix or rebase run that ended without a result is started again; an issue without a pull request is not retried automatically. |
 | `merge` | `"auto"` | `"auto"`: the dispatcher squash-merges a pull request whose head commit is approved, whose checks passed and which does not conflict. `"human"`: approved pull requests wait for you to merge. |
 | `humans` | `[]` | GitHub logins of the people who steer the factory: only their `@sdd` comments start a developer run, and only their review markers count besides the factory's own. Put at least your login here. |
+| `plan` | `"off"` | `"auto"` enables planning on each tick when `test_command` is configured, the ready/in-progress queue is below `2 × max_parallel`, and unplanned work exists. Missing means `"off"`. One planner starts per `main` head commit and `stale_hours` window; a failed planner can retry in the next window. |
 
 Changes take effect at the next tick, once they are on `main`.
 
@@ -100,10 +112,14 @@ One Hub and one GitHub App serve every product on the machine; each product brin
 | --- | --- |
 | Hub, its database and dashboard (`factory/hub`) | Daemon container from `.paseo/factory` with its own image (the product's toolchain), volumes, `COMPOSE_PROJECT_NAME`, `FACTORY_PORT` and daemon slug |
 | GitHub App installation: add each repository to it | Clone in its container, model login (`/login` once per container), `omp-settings.json` |
-| | Triggers named `sdd-<product>-deliver`, `-review`, `-dispatch`: Hub keeps one trigger per name in an organization, so equal names would overwrite each other's triggers on deploy |
+| | Triggers named `sdd-<product>-deliver`, `-review`, `-plan`, `-dispatch`: Hub keeps one trigger per name in an organization, so equal names would overwrite each other's triggers on deploy |
 | | Labels, `factory.json` limits, dispatcher schedule |
 
 `max_parallel` applies per product; agents of all products run on the same computer at the same time.
+
+## Greenfield and brownfield
+
+Both use `main` as the source of work. For a greenfield product, merge one baseline PR with living specs, architecture and design before enabling the `sdd.yml` workflow. Build a walking skeleton interactively, set `test_command`, then set `plan: "auto"`; the planner and developers deliver the remaining criteria. Later business changes go through proposal PRs and bugs use `Criteria:` issues. For a brownfield product, migrate the baseline, enable CI, then let the planner find untested criteria and active changes. Once every criterion is tested, recommend `require_all_criteria` and `frozen_acceptance`.
 
 ## Runtime
 
@@ -119,7 +135,7 @@ Paseo Hub (self-hosted, Docker) ──► factory daemon (Docker: Paseo + OMP + 
 - **Hub** runs once per machine: `factory/hub/compose.yml` in this repository (PostgreSQL, dashboard on `http://localhost:3000`).
 - **Factory daemon** runs once per product: `.paseo/factory/` in the product (Dockerfile with the product toolchain, compose file, `.env`). It joins the `sdd-factory` network and reaches Hub at `http://localhost:3000` through a local forward, because Paseo accepts plain HTTP only for a loopback Hub.
 - **Agents** run as the GitHub App bot with a short-lived token per run. The App needs contents, issues and pull requests (read and write) plus checks and commit statuses (read), and no workflow access, so agents cannot change CI.
-- **Polling** needs no public address. The dispatcher runs every two hours (`rule` in `.paseo/triggers/sdd-dispatch.yml`), so each step of a work item (start, review, merge) waits up to that long; `node .sdd/factory.ts tick` (or the `sdd-tick` script in Paseo) runs a tick at once. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
+- **Polling** needs no public address. The dispatcher also runs every two hours (`rule` in `.paseo/triggers/sdd-dispatch.yml`) as a safety net. Runs start a tick when they end via `tick --here`; you can also run `node .sdd/factory.ts tick` (or the `sdd-tick` script in Paseo) from the host. GitHub webhooks need a public HTTPS Hub origin; with them, event triggers can replace the schedule.
 
 ## Agent settings
 
@@ -127,7 +143,7 @@ The factory's agents are OMP sessions started by the daemon. Their behavior come
 
 | What | Where | Applies to |
 | --- | --- | --- |
-| Model and thinking level of each role's main agent | `run.agent` in `.paseo/triggers/sdd-deliver.yml`, `sdd-review.yml`, `sdd-dispatch.yml` | One run of that trigger |
+| Model and thinking level of each role's main agent | `run.agent` in `.paseo/triggers/sdd-deliver.yml`, `sdd-review.yml`, `sdd-plan.yml`, `sdd-dispatch.yml` | One run of that trigger |
 | OMP settings: models of subagents and helpers, memory, retries, LSP | SDD's defaults in `.paseo/factory/configure-daemon.mjs` (managed, updated by `sdd update`), overridden by the product's `.paseo/factory/omp-settings.json`; applied with `omp config set` at every daemon start | Every agent in this product's container only |
 | Instructions and helper agents | `AGENTS.md`, `.agents/skills/`, `.omp/agents/` (see [helper agents](#helper-agents)) | Every agent in the repository, also your interactive sessions |
 

@@ -9,28 +9,29 @@ You run unattended in a fresh worktree of the product, branched from `origin/mai
 
 ## New work (pull request 0)
 
-1. `gh issue view N --comments`. The `Change:` line names the OpenSpec change; no such line means a bug fix that restores specified behavior.
+1. `gh issue view N --comments`. The `Change:` line names the OpenSpec change. A `Criteria:` line names acceptance criteria already in the living specs that the issue delivers (a slice of the specification no test proves yet, or the criteria a bug violates). Neither line means a bug fix that restores specified behavior.
 2. `git switch -c sdd/N-<change or short slug>`.
-3. Understand before editing: for a change, read `node .sdd/sdd.ts show CHANGE`, the deltas, the living specs they modify and the change's `design.md`; for a bug, read the specs for the violated criterion. Read `docs/architecture/README.md` and the relevant ADRs.
+3. Understand before editing: for a change, read `node .sdd/sdd.ts show CHANGE`, the deltas, the living specs they modify and the change's `design.md`; for criteria, `node .sdd/sdd.ts show ID` for each criterion and its requirement; for a bug, read the specs for the violated criterion. Read `docs/architecture/README.md` and the relevant ADRs. Answers from the product owner in the issue's comments clarify the rule; they never override it.
    - For UI, use `docs/design/README.md` for the design tool and conventions. Open the source and find the frames referenced in `design.md`; for a bug without a change, open the source named in `docs/design/README.md` and find the frames for the violated criterion.
    - In FigCraft use `open_file` and `design_context` to build from the exact frames, export shipped assets with `export_assets`, and compare the built UI against those frames with `compare_design`. Keep captures in the worktree only for the comparison, then remove them before staging.
    - Report frame references and comparison findings in the pull request's Reviewer notes. Do not commit or upload captures, screenshots or visual diffs.
 4. Deliver with the sdd skill:
    - **Change:** acceptance tests named with the AC IDs first, then code. `node .sdd/sdd.ts check CHANGE` until it passes; tick `tasks.md`; `node .sdd/sdd.ts finish CHANGE`.
-   - **Bug:** an acceptance test of the violated criterion fails first, then passes. `node .sdd/sdd.ts check` passes.
+   - **Criteria:** an acceptance test for every listed criterion first (black-box, through the public interface, ID written literally), then code. `node .sdd/sdd.ts check --require <the IDs>` until it passes. Do not touch `openspec/`: these rules are already decided.
+   - **Bug:** an acceptance test of the violated criterion fails first, then passes. `node .sdd/sdd.ts check` passes (with `--require <IDs>` when the issue lists them).
 5. Run the other checks the repository defines (build, typecheck, lint, unit tests). Fix what you broke.
 6. Read your own diff (`git diff origin/main...`): remove debug code, unrelated edits and generated files.
 7. Commit with a conventional message, `git push -u origin HEAD`.
-8. `gh pr create --base main --label sdd:factory` with a body from `.github/pull_request_template.md`: `Closes #N`, `Change: CHANGE`, the changed AC IDs, every `MANUAL` check of the change, and the last `check` result line.
-9. Comment the pull request link on the issue.
+8. `gh pr create --base main --label sdd:factory` with a body from `.github/pull_request_template.md`: `Closes #N`, `Change: CHANGE` or `Criteria: <IDs>` as in the issue, the changed AC IDs, every `MANUAL` check of the change, and the last `check` result line.
+9. Comment the pull request link on the issue, then run `node .sdd/factory.ts tick --here` so the reviewer starts now (if it fails, the schedule starts it later).
 
 ## Continue a pull request (pull request M)
 
 1. `gh pr checkout M`, `gh pr view M --comments` and `gh pr view M --json mergeable`. Feedback is the newest comment starting with `<!-- sdd-review sha=<head> verdict=changes -->`, plus every comment from a person containing `@sdd` that you have not answered yet. `CONFLICTING` means the run was started to bring the pull request up to date with `main` (step 3), possibly with no feedback at all.
 2. Handle each finding: fix it, or explain with evidence why it is wrong. A finding that disputes a business rule is a **Stop**, not a fix.
 3. When `main` moved or the pull request conflicts: `git fetch origin && git rebase origin/main`; with a change in the pull request also `node .sdd/sdd.ts rebase CHANGE` as the sdd skill says (it reopens an archived change, so conflicts in `openspec/specs` are resolved by taking `main`'s version and finishing the change again). If it reports requirements changed on the base, **Stop**. Push with `git push --force-with-lease`.
-4. `check CHANGE` (or `check`) passes, the other checks pass; commit and push.
-5. Comment on the pull request. When you answered a review, the first line is `<!-- sdd-fix for=<sha the review was about> -->`; then one line per finding: what changed, or why not. Answer `@sdd` requests in the same comment.
+4. `check CHANGE` (or `check`, with `--require <IDs>` for a `Criteria:` issue) passes, the other checks pass; commit and push.
+5. Comment on the pull request. When you answered a review, the first line is `<!-- sdd-fix for=<sha the review was about> -->`; then one line per finding: what changed, or why not. Answer `@sdd` requests in the same comment. Then `node .sdd/factory.ts tick --here`.
 
 If you pushed no commit, the dispatcher sends the same commit back to the reviewer with your answer.
 
@@ -41,7 +42,7 @@ When the work cannot be finished correctly (unclear or conflicting business rule
 1. Push only commits that do not pretend the work is done.
 2. Comment on the issue (and the pull request, if any): what blocks, what you tried, which decision is needed.
 3. Add the label `sdd:needs-human` to the issue (and the pull request).
-4. Finish the run with the same summary.
+4. Finish the run with the same summary (no tick: the work waits for a person).
 
 ## Rules
 
