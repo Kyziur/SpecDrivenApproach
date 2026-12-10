@@ -67,7 +67,10 @@ Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started w
 
 `node .sdd/factory.ts unplanned` prints the planner's JSON work list. It reports active changes and living requirements with automated criteria not named by tests; requirements modified or removed by an active change are left to that change. MANUAL-only requirements are not included.
 
-Runs start a dispatcher tick when they end, so the flow need not wait for the two-hour schedule. The developer, reviewer and planner use `node .sdd/factory.ts tick --here` from inside the factory container. The schedule remains a safety net: if a run cannot start the tick, the schedule catches up.
+Runs start a dispatcher tick when they end, so the flow need not wait for the two-hour schedule. The developer, reviewer and planner use `node .sdd/factory.ts tick --here` from inside the factory container, and a tick that merged a pull request starts the next tick itself, so dependent issues and new work on `main` start at once. The schedule remains a safety net: if a run cannot start the tick, the schedule catches up.
+
+When a slice is not ready (a vague rule, a missing number, no design frame), the planner opens a question issue with `sdd:needs-human` and, for a rule that must change, a draft proposal pull request that closes it. Edit the proposal to the option you choose and merge it; the planner then plans the change.
+
 `node .sdd/factory.ts status` prints the work items and the plan without acting; `node .sdd/factory.ts labels` creates the labels.
 
 Settings live in `.sdd/factory.json`:

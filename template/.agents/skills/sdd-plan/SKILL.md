@@ -34,8 +34,9 @@ Check every slice before creating its issue:
 
 A slice that fails becomes a **question**, not a work item:
 
-- Create the issue with the label `sdd:needs-human` (not `sdd:ready`). Body: the slice's `Criteria:` line (so it is not planned twice), what is unclear and why it blocks a test, two or three options with their consequence (recommended first), and how to continue: *answer in a comment, then replace `sdd:needs-human` with `sdd:ready` to deliver it as clarified; if the rule itself must change, merge the linked proposal instead*.
-- When a rule must change and you can state the fix, also open a proposal pull request as the sdd skill describes: `git switch -c proposal/<change>`, `node .sdd/sdd.ts new <change>`, proposal, delta and tasks in business language, `node .sdd/sdd.ts validate`, push, `gh pr create --base main` with `Closes #<question>` in the body. Never label it `sdd:factory`: the product owner reviews and merges proposals.
+- Create the issue with the label `sdd:needs-human` (not `sdd:ready`). Body: the slice's `Criteria:` line (so it is not planned twice), what is unclear and why it blocks a test, two or three options with their consequence (recommended first), and how to continue.
+- The answer belongs in the specification, not in a comment: a missing number, limit or rule is a rule change. Draft it as a proposal pull request with the recommended option, as the sdd skill describes: `git switch -c proposal/<change>`, `node .sdd/sdd.ts new <change>`, proposal, a MODIFIED delta of the requirement and tasks in business language, `node .sdd/sdd.ts validate`, push, `gh pr create --base main` with `Closes #<question>` in the body. Never label it `sdd:factory`. The question tells the product owner to edit the proposal to the chosen option and merge it; the merged change is then planned as a `Change:` issue.
+- Only when the specification already answers the question and nothing needs to change (you misread it), say so in the question: the product owner confirms and replaces `sdd:needs-human` with `sdd:ready`.
 
 Questions do not count against `slots`.
 

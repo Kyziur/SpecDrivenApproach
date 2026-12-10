@@ -346,8 +346,10 @@ export function gather(cwd: string, now = new Date(), work = false): State {
   return state;
 }
 
+/** Perform the actions; count failures and merges (a merge changes main, so the caller ticks again). */
 export function apply(cwd: string, actions: Action[], log: (line: string) => void) {
   let failures = 0;
+  let merged = 0;
   for (const action of actions) {
     try {
       if (action.kind === 'merge') gh(cwd, 'pr', 'merge', String(action.pr), '--squash', '--delete-branch');
@@ -358,13 +360,14 @@ export function apply(cwd: string, actions: Action[], log: (line: string) => voi
         gh(cwd, action.target, 'edit', String(action.number),
           ...action.add.flatMap(l => ['--add-label', l]), ...action.remove.flatMap(l => ['--remove-label', l]));
       } else gh(cwd, action.target, 'comment', String(action.number), '--body', action.body);
+      if (action.kind === 'merge') merged++;
       log('ok   ' + describe(action));
     } catch (error) {
       failures++;
       log('FAIL ' + describe(action) + ': ' + errorText(error).slice(0, 500));
     }
   }
-  return failures;
+  return { failures, merged };
 }
 
 function describe(action: Action): string {
@@ -421,7 +424,18 @@ export function main(argv = process.argv.slice(2)) {
         return 0;
       }
       if (!actions.length) console.log('Nothing to do.');
-      return apply(root, actions, line => console.log(line)) ? 1 : 0;
+      const { failures, merged } = apply(root, actions, line => console.log(line));
+      // A merge closes issues and moves main: dependents may start and the planner may have new work. Nothing else
+      // would tick until the schedule, so start the next tick now.
+      if (merged) {
+        try {
+          tick(root, true);
+          console.log('ok   tick after ' + merged + ' merge(s)');
+        } catch (error) {
+          console.log('FAIL tick after merge: ' + errorText(error).slice(0, 500));
+        }
+      }
+      return failures ? 1 : 0;
     }
     if (command === 'status') {
       const config = readConfig(root);
