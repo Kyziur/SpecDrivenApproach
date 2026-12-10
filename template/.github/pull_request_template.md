@@ -17,4 +17,4 @@ Criteria:
 <!-- Report the `node .sdd/sdd.ts check` result (with `--require <IDs>` for a Criteria issue), or explain why it was not run. -->
 
 ## Reviewer notes
-<!-- Call out decisions, risks, or context the reviewer should know. -->
+<!-- Call out decisions, risks, or context the reviewer should know. List spec gaps: behavior the specification does not define and what the code does for now. -->
