@@ -11,6 +11,8 @@ const END = '<!-- sdd:end -->';
 const MANIFEST = '.sdd/install-manifest.json';
 const normalize = text => text.replace(/\r\n?/g, '\n');
 const digest = value => createHash('sha256').update(normalize(value.toString('utf8'))).digest('hex');
+const knownTemplates = JSON.parse(readFileSync(fileURLToPath(new URL('./known-templates.json', import.meta.url)), 'utf8'));
+const sdaVersion = JSON.parse(readFileSync(fileURLToPath(new URL('../package.json', import.meta.url)), 'utf8')).version;
 const USER_OWNED_PATHS = new Set([
   '.sdd/entry.md',
   '.sdd/openspec-config.yaml',
@@ -42,6 +44,75 @@ function ensureSafe(target, path) {
   for (let cursor = path; cursor !== target; cursor = dirname(cursor)) {
     if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) throw new Error('Symlink conflict: ' + cursor);
   }
+}
+const TRIGGER_FILES = ['sdd-deliver.yml', 'sdd-review.yml', 'sdd-plan.yml', 'sdd-dispatch.yml'];
+const TRIGGER_VALUES = [
+  ['REPLACE_PRODUCT', 'product'],
+  ['REPLACE_DAEMON', 'daemon'],
+  ['REPLACE_REPOSITORY_NAME', 'repositoryName'],
+  ['REPLACE_GITHUB_CONNECTION', 'githubConnection'],
+  ['REPLACE_REPOSITORY', 'repository'],
+];
+const TRIGGER_KEYS = TRIGGER_VALUES.map(([, key]) => key);
+const cleanManualReason = 'Current file has local changes; kept it instead of replacing it.';
+
+function triggerValues(target) {
+  const found = Object.fromEntries(TRIGGER_KEYS.map(key => [key, new Set()]));
+  for (const name of TRIGGER_FILES) {
+    const path = join(target, '.paseo/triggers', name);
+    if (!existsSync(path)) continue;
+    ensureSafe(target, path);
+    const text = readFileSync(path, 'utf8');
+    const values = {
+      product: text.match(/^[ \t]*name:[ \t]*sdd-(.+?)-(?:deliver|review|plan|dispatch)[ \t]*$/m)?.[1],
+      daemon: text.match(/^[ \t]*daemon:[ \t]*([^\s#]+)/m)?.[1],
+      repositoryName: text.match(/^[ \t]*cwd:[ \t]*\/workspace\/([^\s#]+)/m)?.[1],
+      githubConnection: text.match(/^[ \t]*connection:[ \t]*([^\s#]+)/m)?.[1],
+      repository: text.match(/^[ \t]*repositories:[ \t]*\[[ \t]*([^\s,\]]+)[ \t]*\]/m)?.[1],
+    };
+    for (const [key, value] of Object.entries(values)) {
+      if (value && !value.startsWith('REPLACE_')) found[key].add(value);
+    }
+  }
+  const conflict = Object.values(found).some(values => values.size > 1);
+  return {
+    conflict,
+    hasValues: Object.values(found).some(values => values.size),
+    values: conflict ? {} : Object.fromEntries(Object.entries(found).flatMap(([key, values]) =>
+      values.size === 1 ? [[key, [...values][0]]] : [])),
+  };
+}
+
+function fillTrigger(text, values) {
+  for (const [placeholder, key] of TRIGGER_VALUES) {
+    if (values[key]) text = text.replaceAll(placeholder, values[key]);
+  }
+  return text;
+}
+function hasTriggerPlaceholders(text) {
+  return /^(?:[ \t]*name:[ \t]*sdd-REPLACE_PRODUCT-(?:deliver|review|plan|dispatch)|[ \t]*daemon:[ \t]*REPLACE_DAEMON|[ \t]*cwd:[ \t]*\/workspace\/REPLACE_REPOSITORY_NAME|[ \t]*connection:[ \t]*REPLACE_GITHUB_CONNECTION|[ \t]*repositories:[ \t]*\[[ \t]*REPLACE_REPOSITORY)/m.test(text);
+}
+
+function unfillValue(text, pattern, value, placeholder) {
+  if (!value) return text;
+  return text.replace(pattern, (line, before, current, after) => current === value ? before + placeholder + after : line);
+}
+
+function unfillTrigger(text, rel, values) {
+  const role = basename(rel).match(/^sdd-(deliver|review|plan|dispatch)\.yml$/)?.[1];
+  if (role) {
+    text = unfillValue(text, new RegExp(`^([ \\t]*name:[ \\t]*sdd-)(.*?)(-${role}[ \\t]*)$`, 'm'), values.product, 'REPLACE_PRODUCT');
+  }
+  text = unfillValue(text, /^([ \t]*daemon:[ \t]*)([^ \t#]+)([ \t]*)$/m, values.daemon, 'REPLACE_DAEMON');
+  text = unfillValue(text, /^([ \t]*cwd:[ \t]*\/workspace\/)([^ \t#]+)([ \t]*)$/m, values.repositoryName, 'REPLACE_REPOSITORY_NAME');
+  text = unfillValue(text, /^([ \t]*connection:[ \t]*)([^ \t#]+)([ \t]*)$/m, values.githubConnection, 'REPLACE_GITHUB_CONNECTION');
+  return unfillValue(text, /^([ \t]*repositories:[ \t]*\[\s*)([^\s,\]]+)(\s*\][ \t]*)$/m, values.repository, 'REPLACE_REPOSITORY');
+}
+
+function triggerManualReason(state) {
+  if (state.conflict) return 'Existing trigger values conflict; make the sibling trigger values agree before deploying.';
+  if (!state.hasValues) return 'No configured sibling trigger values; replace the REPLACE_* placeholders before deploying.';
+  return 'Some trigger values are missing from siblings; replace the remaining REPLACE_* placeholders before deploying.';
 }
 
 function managedFiles(sources) {
@@ -81,11 +152,22 @@ export function install(target, upgrade = false) {
   if (upgrade && !oldManifest) throw new Error('No installation manifest; install v0.3+ first or migrate manually');
   if (oldManifest && oldManifest.version !== 1) throw new Error('Unsupported installation manifest version');
   const known = rel => oldManifest?.files?.[rel];
+  const oldOwned = oldManifest?.owned ?? {};
   const pending = new Map();
   const removals = [];
-  const nextManifest = { version: 1, files: {}, blocks: {} };
+  const created = new Set();
+  const updated = new Set();
+  const manual = [];
+  const manualPaths = new Set();
+  const reportManual = (path, reason) => {
+    if (manualPaths.has(path)) return;
+    manualPaths.add(path);
+    manual.push({ path, reason });
+  };
+  const nextManifest = { version: 1, sdaVersion, files: {}, owned: { ...oldOwned }, blocks: {} };
   const sources = templateFiles();
   const managed = managedFiles(sources);
+  const products = triggerValues(target);
 
   for (const [rel, bytes] of managed) {
     const dest = join(target, rel);
@@ -94,7 +176,9 @@ export function install(target, upgrade = false) {
     if (existsSync(dest)) {
       const current = digest(readFileSync(dest));
       if (current === digest(bytes)) continue;
-      if (!upgrade || known(rel) !== current) throw new Error('Existing file differs: ' + rel + '; review and merge manually');
+      if (!upgrade || (known(rel) !== current && !knownTemplates[rel]?.includes(current))) {
+        throw new Error('Existing file differs: ' + rel + '; review and merge manually');
+      }
     }
     pending.set(dest, bytes);
   }
@@ -102,7 +186,47 @@ export function install(target, upgrade = false) {
     if (!isUserOwned(rel) || USER_OWNED_SPECIAL.has(rel) || isSecretFile(rel)) continue;
     const dest = join(target, rel);
     ensureSafe(target, dest);
-    if (!existsSync(dest)) pending.set(dest, readFileSync(source));
+    const bytes = readFileSync(source);
+    const isTrigger = rel.startsWith('.paseo/triggers/');
+    const rendered = isTrigger ? Buffer.from(fillTrigger(bytes.toString('utf8'), products.values)) : bytes;
+    const renderedDigest = digest(rendered);
+    if (!existsSync(dest)) {
+      pending.set(dest, rendered);
+      created.add(rel);
+      nextManifest.owned[rel] = renderedDigest;
+      if (isTrigger && hasTriggerPlaceholders(rendered.toString('utf8'))) reportManual(rel, triggerManualReason(products));
+      continue;
+    }
+    if (!upgrade) continue;
+    const currentBytes = readFileSync(dest);
+    const currentDigest = digest(currentBytes);
+    if (rel === '.sdd/factory.json') {
+      const previous = oldOwned[rel];
+      const releases = knownTemplates[rel] ?? [];
+      const templateChanged = previous !== undefined ? previous !== digest(bytes) : releases.length > 0 && !releases.includes(digest(bytes));
+      if (templateChanged && currentDigest !== digest(bytes)) {
+        reportManual(rel, 'The factory settings template changed; review and merge it manually.');
+      }
+      continue;
+    }
+    let clean;
+    if (isTrigger) {
+      const normalizedDigest = digest(Buffer.from(unfillTrigger(currentBytes.toString('utf8'), rel, products.values)));
+      clean = currentDigest === oldOwned[rel] || normalizedDigest === oldOwned[rel] || normalizedDigest === digest(bytes)
+        || knownTemplates[rel]?.includes(normalizedDigest) || knownTemplates[rel]?.includes(currentDigest);
+    } else {
+      clean = currentDigest === oldOwned[rel] || knownTemplates[rel]?.includes(currentDigest);
+    }
+    if (clean) {
+      if (currentDigest !== renderedDigest) {
+        pending.set(dest, rendered);
+        updated.add(rel);
+      }
+      nextManifest.owned[rel] = renderedDigest;
+      if (isTrigger && hasTriggerPlaceholders(rendered.toString('utf8'))) reportManual(rel, triggerManualReason(products));
+    } else if (currentDigest !== renderedDigest) {
+      reportManual(rel, isTrigger && hasTriggerPlaceholders(rendered.toString('utf8')) ? triggerManualReason(products) : cleanManualReason);
+    }
   }
 
   // Files an older version managed and this one does not: remove them only if the user never edited them.
@@ -123,11 +247,19 @@ export function install(target, upgrade = false) {
 
   const settings = join(target, '.sdd/settings.json');
   ensureSafe(target, settings);
-  if (!existsSync(settings)) pending.set(settings, readFileSync(join(template, '.sdd/settings.json')));
-  else {
+  if (!existsSync(settings)) {
+    const bytes = readFileSync(join(template, '.sdd/settings.json'));
+    pending.set(settings, bytes);
+    created.add('.sdd/settings.json');
+    nextManifest.owned['.sdd/settings.json'] = digest(bytes);
+  } else {
     const current = JSON.parse(readFileSync(settings, 'utf8'));
-    if (current.version === 3) pending.set(settings, Buffer.from(JSON.stringify(migrateSettings(current), null, 2) + '\n'));
-    else if (current.version !== 4) throw new Error('Unsupported settings version ' + current.version + '; migrate manually');
+    if (current.version === 3) {
+      const bytes = Buffer.from(JSON.stringify(migrateSettings(current), null, 2) + '\n');
+      pending.set(settings, bytes);
+      updated.add('.sdd/settings.json');
+      nextManifest.owned['.sdd/settings.json'] = digest(bytes);
+    } else if (current.version !== 4) throw new Error('Unsupported settings version ' + current.version + '; migrate manually');
   }
   const config = ['openspec/config.yaml', 'openspec/config.yml'].map(p => join(target, p));
   config.forEach(p => ensureSafe(target, p));
@@ -180,7 +312,13 @@ export function install(target, upgrade = false) {
   }
   for (const path of removals) rmSync(path);
   for (const path of ['openspec/specs', 'openspec/changes']) mkdirSync(join(target, path), { recursive: true });
-  return { written: pending.size, removed: removals.length };
+  const next = ['npm ci --prefix .sdd'];
+  if (!oldManifest) next.push('set test_command in .sdd/settings.json');
+  next.push('node .sdd/sdd.ts validate');
+  if ([...pending.keys(), ...removals].some(path => relative(target, path).replaceAll('\\', '/').startsWith('.paseo/'))) {
+    next.push('after merging, run node .sdd/factory.ts upgrade');
+  }
+  return { written: pending.size, removed: removals.length, updated: [...updated], created: [...created], manual, next };
 }
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
@@ -189,8 +327,12 @@ if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToP
     if (command === 'init' || command === 'update') {
       if (args.length > 1) throw new Error('Usage: sdd ' + command + ' [target]');
       const result = install(resolve(args[0] ?? '.'), command === 'update');
-      console.log('SDD ' + command + ': ' + result.written + ' files written, ' + result.removed + ' removed. ' +
-        'Next: npm ci --prefix .sdd, set test_command in .sdd/settings.json, run node .sdd/sdd.ts validate.');
+      console.log(`SDD ${command}: ${result.written} files written, ${result.removed} removed.`);
+      console.log('SDD ' + sdaVersion);
+      console.log('Updated: ' + (result.updated.length ? result.updated.join(', ') : 'none'));
+      console.log('Created: ' + (result.created.length ? result.created.join(', ') : 'none'));
+      console.log('Manual: ' + (result.manual.length ? result.manual.map(item => item.path + ' — ' + item.reason).join('\n  ') : 'none'));
+      console.log('Next: ' + result.next.join('; '));
     } else {
       const cli = resolve('.sdd/sdd.ts');
       if (!existsSync(cli)) throw new Error('Run sdd init [target] first, then work from the product root.');

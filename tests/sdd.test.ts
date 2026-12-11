@@ -38,6 +38,31 @@ function templatePaths(directory = TEMPLATE, prefix = ''): string[] {
 function install(target: string, command = 'init', bin = join(ROOT, 'bin/sdd.mjs')) {
   return execFileSync(process.execPath, [bin, command, target], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
+function isolatedInstaller() {
+  const temp = scratch();
+  const sda = join(temp, 'sda');
+  mkdirSync(sda);
+  cpSync(join(ROOT, 'package.json'), join(sda, 'package.json'));
+  cpSync(join(ROOT, 'bin'), join(sda, 'bin'), { recursive: true });
+  cpSync(TEMPLATE, join(sda, 'template'), { recursive: true });
+  return { bin: join(sda, 'bin/sdd.mjs'), template: join(sda, 'template') };
+}
+
+const PRODUCT_VALUES = {
+  product: 'library',
+  daemon: 'library-daemon',
+  repositoryName: 'library',
+  githubConnection: 'github-app',
+  repository: 'owner/library',
+};
+
+function configureTrigger(text: string, values = PRODUCT_VALUES) {
+  return text.replaceAll('REPLACE_PRODUCT', values.product)
+    .replaceAll('REPLACE_DAEMON', values.daemon)
+    .replaceAll('REPLACE_REPOSITORY_NAME', values.repositoryName)
+    .replaceAll('REPLACE_GITHUB_CONNECTION', values.githubConnection)
+    .replaceAll('REPLACE_REPOSITORY', values.repository);
+}
 
 const TEST_COMMAND = ['node', '--test', '--test-reporter=junit', '--test-reporter-destination=.sdd/results/junit.xml', 'tests/library.test.mjs'];
 
@@ -94,7 +119,8 @@ test('install creates every managed role skill copy and user-owned templates; re
   const root = scratch();
   const paths = templatePaths();
   writeFileSync(join(root, 'AGENTS.md'), 'Existing product rules.\n');
-  install(root);
+  const initial = install(root);
+  assert.match(initial, /Manual:[\s\S]*\.paseo\/triggers\/sdd-deliver\.yml/);
   assert.match(read(join(root, 'AGENTS.md')), /Existing product rules[\s\S]*openspec\/specs/);
   assert.match(read(join(root, 'CLAUDE.md')), /@AGENTS\.md/);
   const manifest = JSON.parse(read(join(root, '.sdd/install-manifest.json')));
@@ -131,8 +157,11 @@ test('install creates every managed role skill copy and user-owned templates; re
   assert.match(read(join(root, '.gitignore')), /^\/\.paseo\/factory\/\.env$/m);
   for (const absent of ['.github/skills', '.github/workflows', '.sdd/trace.ts']) assert(!existsSync(join(root, absent)));
   assert.equal(JSON.parse(read(join(root, '.sdd/settings.json'))).version, 4);
-  assert.match(install(root), /0 files written/);
+  const repeat = install(root);
+  assert.match(repeat, /0 files written/);
+  assert.match(repeat, new RegExp(`^SDD ${manifest.sdaVersion}$`, 'm'));
   writeFileSync(join(root, '.sdd/sdd.ts'), read(join(root, '.sdd/sdd.ts')) + '\n// local edit\n');
+  assert.throws(() => install(root), /Existing file differs/);
   assert.throws(() => install(root, 'update'), /Existing file differs/);
 });
 
@@ -145,7 +174,9 @@ test('user-owned files survive init and update; update recreates a deleted file'
   install(root);
   const destination = join(root, rel);
   const manifest = JSON.parse(read(join(root, '.sdd/install-manifest.json')));
+  assert.equal(manifest.sdaVersion, JSON.parse(read(join(ROOT, 'package.json'))).version);
   assert.equal(manifest.files[rel], undefined);
+  assert.ok(manifest.owned[rel], 'the created user-owned file is tracked');
   writeFileSync(destination, '{"team":"local"}\n');
   install(root, 'update');
   install(root);
@@ -153,6 +184,122 @@ test('user-owned files survive init and update; update recreates a deleted file'
   unlinkSync(destination);
   install(root, 'update');
   assert.equal(read(destination), original);
+});
+
+test('factory settings template changes are reported but never applied', () => {
+  const { bin, template } = isolatedInstaller();
+  const root = scratch();
+  install(root, 'init', bin);
+  const rel = '.sdd/factory.json';
+  const original = read(join(root, rel));
+  const source = join(template, rel);
+  writeFileSync(source, read(source) + '\nTemplate change\n');
+  const output = install(root, 'update', bin);
+  assert.equal(read(join(root, rel)), original);
+  assert.match(output, /Manual:[\s\S]*\.sdd\/factory\.json/);
+});
+test('installer updates unedited user-owned templates and reports edited ones', () => {
+  const { bin, template } = isolatedInstaller();
+  const root = scratch();
+  install(root, 'init', bin);
+  const designer = '.omp/agents/designer.md';
+  const pullRequest = '.github/pull_request_template.md';
+  const edited = join(root, pullRequest);
+  writeFileSync(edited, read(edited) + '\nLocal section\n');
+  const designerSource = join(template, designer);
+  writeFileSync(designerSource, read(designerSource) + '\nTemplate improvement\n');
+  const pullRequestSource = join(template, pullRequest);
+  writeFileSync(pullRequestSource, read(pullRequestSource) + '\nTemplate improvement\n');
+  const output = install(root, 'update', bin);
+  assert.equal(read(join(root, designer)), read(designerSource));
+  assert.match(read(edited), /Local section/);
+  assert.doesNotMatch(read(edited), /Template improvement/);
+  assert.match(output, /Updated:[\s\S]*\.omp\/agents\/designer\.md/);
+  assert.match(output, /Manual:[\s\S]*\.github\/pull_request_template\.md/);
+});
+
+test('installer updates legacy user-owned files with a known release digest', () => {
+  const { bin, template } = isolatedInstaller();
+  const root = scratch();
+  install(root, 'init', bin);
+  const rel = '.omp/agents/designer.md';
+  const old = execFileSync('git', ['show', `v0.6.1:template/${rel}`], { cwd: ROOT, encoding: 'utf8' });
+  writeFileSync(join(root, rel), old);
+  const manifestPath = join(root, '.sdd/install-manifest.json');
+  const manifest = JSON.parse(read(manifestPath));
+  delete manifest.owned;
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  const source = join(template, rel);
+  writeFileSync(source, read(source) + '\nReleased template improvement\n');
+  const output = install(root, 'update', bin);
+  assert.equal(read(join(root, rel)), read(source));
+  assert.match(output, /Updated:[\s\S]*\.omp\/agents\/designer\.md/);
+});
+
+test('installer recognizes a known release for managed files despite a stale manifest digest', () => {
+  const { bin, template } = isolatedInstaller();
+  const root = scratch();
+  install(root, 'init', bin);
+  const rel = '.sdd/sdd.ts';
+  const old = execFileSync('git', ['show', `v0.6.1:template/${rel}`], { cwd: ROOT, encoding: 'utf8' });
+  writeFileSync(join(root, rel), old);
+  const manifestPath = join(root, '.sdd/install-manifest.json');
+  const manifest = JSON.parse(read(manifestPath));
+  manifest.files[rel] = '0'.repeat(64);
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
+  const source = join(template, rel);
+  writeFileSync(source, read(source) + '\nReleased template improvement\n');
+  install(root, 'update', bin);
+  assert.equal(read(join(root, rel)), read(source));
+});
+
+test('installer fills and updates triggers with agreed sibling product values', () => {
+  const { bin, template } = isolatedInstaller();
+  const root = scratch();
+  install(root, 'init', bin);
+  const triggerDir = join(root, '.paseo/triggers');
+  for (const role of ['deliver', 'review', 'dispatch']) {
+    const path = join(triggerDir, `sdd-${role}.yml`);
+    writeFileSync(path, configureTrigger(read(path)));
+  }
+  const plan = join(triggerDir, 'sdd-plan.yml');
+  rmSync(plan);
+  const createdOutput = install(root, 'update', bin);
+  const createdPlan = read(plan);
+  assert.match(createdOutput, /Created:[\s\S]*\.paseo\/triggers\/sdd-plan\.yml/);
+  assert.doesNotMatch(createdPlan, /(?:name: sdd-REPLACE_PRODUCT|daemon: REPLACE_DAEMON|cwd: \/workspace\/REPLACE_REPOSITORY_NAME|connection: REPLACE_GITHUB_CONNECTION|repositories: \[REPLACE_REPOSITORY\])/);
+  assert.match(createdPlan, /name: sdd-library-plan/);
+  assert.match(createdPlan, /daemon: library-daemon/);
+  assert.match(createdPlan, /cwd: \/workspace\/library/);
+  assert.match(createdPlan, /connection: github-app/);
+  assert.match(createdPlan, /repositories: \[owner\/library\]/);
+  const source = join(template, '.paseo/triggers/sdd-plan.yml');
+  writeFileSync(source, read(source) + '    Template improvement.\n');
+  const updatedOutput = install(root, 'update', bin);
+  assert.match(read(plan), /Template improvement\./);
+  assert.match(read(plan), /name: sdd-library-plan/);
+  assert.match(read(plan), /daemon: library-daemon/);
+  assert.match(read(plan), /repositories: \[owner\/library\]/);
+  assert.match(updatedOutput, /Updated:[\s\S]*\.paseo\/triggers\/sdd-plan\.yml/);
+  assert.match(updatedOutput, /after merging, run node \.sdd\/factory\.ts upgrade/);
+});
+
+test('installer leaves new triggers unresolved and reports conflicting sibling values', () => {
+  const { bin } = isolatedInstaller();
+  const root = scratch();
+  install(root, 'init', bin);
+  const triggerDir = join(root, '.paseo/triggers');
+  for (const role of ['deliver', 'review']) {
+    const values = role === 'deliver' ? PRODUCT_VALUES : { ...PRODUCT_VALUES, product: 'another-product' };
+    const path = join(triggerDir, `sdd-${role}.yml`);
+    writeFileSync(path, configureTrigger(read(path), values));
+  }
+  const plan = join(triggerDir, 'sdd-plan.yml');
+  rmSync(plan);
+  const output = install(root, 'update', bin);
+  assert.match(read(plan), /REPLACE_PRODUCT/);
+  assert.match(read(plan), /REPLACE_DAEMON/);
+  assert.match(output, /Manual:[\s\S]*\.paseo\/triggers\/sdd-plan\.yml/);
 });
 
 test('init skips .env files beside template examples', () => {
