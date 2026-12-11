@@ -1,4 +1,4 @@
-# SpecDrivenApproach — business-first SDD v0.6.2
+# SpecDrivenApproach — business-first SDD v0.6.3
 
 Let coding agents rebuild and evolve a product while the business stays under control.
 

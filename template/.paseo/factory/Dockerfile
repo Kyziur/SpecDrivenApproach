@@ -16,7 +16,7 @@ RUN install -d -m 0755 /etc/apt/keyrings \
  && rm -rf /var/lib/apt/lists/*
 
 # OMP prebuilt binary, pinned. The binary cannot update itself here: rebuild the image to upgrade.
-ARG OMP_VERSION=19.4.4
+ARG OMP_VERSION=19.4.11
 RUN curl -fsSL https://omp.sh/install | PI_INSTALL_DIR=/usr/local/bin sh -s -- --binary --ref "v${OMP_VERSION}" \
  && omp --version
 
