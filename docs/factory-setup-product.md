@@ -193,6 +193,7 @@ When upgrading a product that used FigCraft snapshots, update its `docs/design/R
 | `could not read Username for 'https://github.com'` in the container | Expected outside Hub runs: use your token as in steps 5 and 7. |
 | `ERR_MODULE_NOT_FOUND` for `yaml` in a run | `.sdd/node_modules` is missing in the worktree; keep `npm ci --prefix .sdd` in `worktree.setup` of `paseo.json`. |
 | `MCP server "figcraft" failed to connect` in a factory run | Rebuild the image (`docker compose up -d --build`). |
+| Image build fails with `omp <version> has no valid release signature … refusing to install it` | The OMP installer accepts only signed releases, 19.4.11 and later. Set `ARG OMP_VERSION` in `.paseo/factory/Dockerfile` to at least `19.4.11` (the template's value), then rebuild. |
 | `still has REPLACE_* placeholders` from `factory.ts` | Step 6 was skipped for a trigger file. |
 | Daemon restarts, log shows `omp-settings: cannot set <key>` | Unknown key or invalid value in `omp-settings.json`. List valid keys with their types: `docker run --rm --entrypoint omp <COMPOSE_PROJECT_NAME>-daemon config list`. Fix the file, then `docker compose restart`. |
 | An issue got `sdd:needs-human` without a pull request | The developer opened no draft pull request, also after `max_retries` retries (each one an `sdd-retry` comment). Read the runs in Hub → **Activity**, fix the cause, then add `sdd:ready`. An issue stopped by SDD 0.5.0 also kept `sdd:in-progress`: remove that label too. |
