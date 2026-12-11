@@ -445,6 +445,14 @@ function run(command: string, args: string[], cwd: string, timeout?: number): st
   });
 }
 const gh = (cwd: string, ...args: string[]) => run('gh', args, cwd);
+function runNpm(args: string[], cwd: string, timeout?: number) {
+  const command = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+  return execFileSync(command, args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024, ...(timeout ? { timeout } : {}),
+    ...(process.platform === 'win32' ? { shell: true } : {}),
+  });
+}
 
 /** A failed command's stderr (gh and paseo explain failures there), else the error message. */
 function errorText(error: unknown): string {
@@ -823,7 +831,8 @@ export function doctor(root: string, runTests = false): DoctorResult {
   check('trigger-placeholders', 'Replace every REPLACE_* value in .paseo/triggers/*.yml.', () => {
     if (triggerReadError) throw new Error(triggerReadError);
     const missing = required.filter(name => !triggerFiles[name]);
-    const placeholders = Object.keys(triggerFiles).filter(name => triggerFiles[name].includes('REPLACE_'));
+    const placeholders = Object.keys(triggerFiles).filter(name =>
+      triggerFiles[name].split(/\r?\n/).some(line => !/^\s*#/.test(line) && line.includes('REPLACE_')));
     if (missing.length || placeholders.length) throw new Error(`missing ${missing.join(', ') || 'none'}; placeholders ${placeholders.join(', ') || 'none'}`);
     return `${Object.keys(triggerFiles).length} trigger files have no placeholders`;
   });
@@ -1238,7 +1247,7 @@ export function sddUpdate(root: string, args: string[]): number {
     const output = run(process.execPath, [join(releaseDir, 'bin/sdd.mjs'), 'update', worktree], root, 15 * 60_000);
     show(output);
     step('Install product SDD dependencies');
-    show(run('npm', ['ci', '--prefix', '.sdd'], worktree, 15 * 60_000));
+    show(runNpm(['ci', '--prefix', '.sdd'], worktree, 15 * 60_000));
     step('Validate product specifications');
     show(run(process.execPath, ['.sdd/sdd.ts', 'validate'], worktree, 15 * 60_000));
     if (!run('git', ['status', '--porcelain', '--untracked-files=normal'], worktree).trim()) {
