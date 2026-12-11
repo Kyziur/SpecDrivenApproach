@@ -1,5 +1,5 @@
-# Dispatcher tick every 2 hours (or now: `node .sdd/factory.ts tick` or the sdd-tick script in Paseo): polls GitHub and starts the deliver / review triggers (docs/factory.md).
-# Each step of a work item (start, review, merge) waits for the next tick; shorten the interval for faster flow.
+# Dispatcher tick schedule is a safety net; agent runs and `watch` tick on changes.
+# Also run manually with `node .sdd/factory.ts tick` or the `sdd-tick` script.
 # Runs in the daemon's product clone, which it fast-forwards to origin/main first. Replace every REPLACE_* value.
 name: sdd-REPLACE_PRODUCT-dispatch
 enabled: true
@@ -8,7 +8,7 @@ on:
   schedule.tick:
     recurrence:
       start: "2026-01-01T00:00:00"
-      rule: "FREQ=HOURLY;INTERVAL=2"
+      rule: "FREQ=MINUTELY;INTERVAL=30"
       timezone: UTC
 run:
   target:

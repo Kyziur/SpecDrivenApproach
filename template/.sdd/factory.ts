@@ -4,9 +4,10 @@
  * then merges, labels and starts Paseo Hub runs. All state lives on GitHub (see docs/factory.md).
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export type Config = {
@@ -31,7 +32,8 @@ export type Pull = {
   mergeable: 'clean' | 'conflict' | 'behind' | 'unknown';
   labels: string[]; body: string; comments: Comment[]; checks: Checks;
 };
-export type Issue = { number: number; labels: string[]; body: string; updatedAt: string };
+export type Issue = { number: number; title: string; labels: string[]; body: string; updatedAt: string };
+export type ImageState = 'fresh' | 'stale' | 'unknown';
 /** Output of `sdd gaps` on main: active changes, and requirements whose automated criteria no test names yet. */
 export type Work = {
   testsConfigured: boolean;
@@ -39,12 +41,19 @@ export type Work = {
   requirements: { id: string; title: string; capability: string; criteria: string[] }[];
 };
 /** `issues` are all open issues; `work` and `head` (main's commit) are gathered only when planning is on. */
-export type State = { issues: Issue[]; pulls: Pull[]; closed: Set<number>; now: Date; work?: Work; head?: string };
+/** `image` and the optional open notice are gathered for the image-upgrade guard. */
+export type State = {
+  issues: Issue[]; pulls: Pull[]; closed: Set<number>; now: Date; work?: Work; head?: string;
+  image: ImageState; notice?: Issue;
+};
 export type Action =
   | { kind: 'merge'; pr: number; reason: string }
   | { kind: 'run'; trigger: string; inputs: Record<string, number>; key: string; reason: string }
   | { kind: 'label'; target: 'issue' | 'pr'; number: number; add: string[]; remove: string[]; reason: string }
-  | { kind: 'comment'; target: 'issue' | 'pr'; number: number; body: string };
+  | { kind: 'comment'; target: 'issue' | 'pr'; number: number; body: string }
+  | { kind: 'create-issue'; title: string; body: string; labels: string[]; reason: string }
+  | { kind: 'edit-issue'; number: number; body: string; reason: string }
+  | { kind: 'close-issue'; number: number; comment: string; reason: string };
 
 export const LABELS = {
   ready: 'sdd:ready', inProgress: 'sdd:in-progress', factory: 'sdd:factory',
@@ -61,6 +70,105 @@ const LABEL_INFO: Record<string, [string, string]> = {
 
 const REVIEW = /<!--\s*sdd-review\s+sha=([0-9a-f]{40})\s+verdict=(approve|changes)\s*-->/;
 const FIXED = /<!--\s*sdd-fix\s+for=([0-9a-f]{40})\s*-->/;
+
+const IMAGE_FILES = ['Dockerfile', 'compose.yml', 'configure-daemon.mjs', 'start-daemon.sh'];
+const IMAGE_MARKER = join(homedir(), '.sdd-factory/image.json');
+const IMAGE_NOTICE = 'Factory: rebuild the daemon image';
+const IMAGE_NOTICE_BODY = 'Run `node .sdd/factory.ts upgrade` on the host to rebuild the factory daemon image.';
+
+export type ImageHashes = { imageHash: string; settingsHash: string };
+export type ImageMarker = ImageHashes;
+export type UpgradeDecision = 'rebuild' | 'restart' | 'none';
+
+function normalizedHash(entries: [string, string][]) {
+  const hash = createHash('sha256');
+  for (const [name, content] of entries) {
+    hash.update(name + '\0');
+    hash.update(content.replace(/\r\n?/g, '\n'));
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
+
+export function hashImageInputs(factoryDir: string) {
+  return normalizedHash(IMAGE_FILES.map(name => [name, readFileSync(join(factoryDir, name), 'utf8')]));
+}
+
+export function imageHashes(factoryDir: string): ImageHashes {
+  return {
+    imageHash: hashImageInputs(factoryDir),
+    settingsHash: normalizedHash([['omp-settings.json', readFileSync(join(factoryDir, 'omp-settings.json'), 'utf8')]]),
+  };
+}
+
+export function upgradeDecision(marker: ImageMarker | undefined, current: ImageHashes): UpgradeDecision {
+  if (!marker || marker.imageHash !== current.imageHash) return 'rebuild';
+  return marker.settingsHash === current.settingsHash ? 'none' : 'restart';
+}
+
+export function imageState(imageHash: string, marker: ImageMarker | undefined): ImageState {
+  if (!marker) return 'unknown';
+  return marker.imageHash === imageHash ? 'fresh' : 'stale';
+}
+
+function readImageMarker(): ImageMarker | undefined {
+  try {
+    const marker = JSON.parse(readFileSync(IMAGE_MARKER, 'utf8')) as Partial<ImageMarker>;
+    return typeof marker.imageHash === 'string' && typeof marker.settingsHash === 'string'
+      ? { imageHash: marker.imageHash, settingsHash: marker.settingsHash }
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function imageStateFor(root: string) {
+  try {
+    return imageState(hashImageInputs(join(root, '.paseo/factory')), readImageMarker());
+  } catch {
+    return 'unknown' as const;
+  }
+}
+
+const noticeComment = 'The daemon image has been rebuilt and matches the current factory files. This notice is closed.';
+type ListedAgent = { status?: string };
+
+function agentRunning(agent: ListedAgent) {
+  const status = String(agent.status ?? '').toLowerCase();
+  return !['', 'closed', 'archived', 'stopped', 'failed', 'error', 'idle', 'complete', 'completed', 'cancelled', 'canceled'].includes(status);
+}
+
+
+export type WatchSnapshot = {
+  head: string;
+  issues: { number: number; labels: string[] }[];
+  pulls: { number: number; headSha: string; draft: boolean; labels: string[]; comments: { author: string }[] }[];
+};
+
+/** Fingerprint only dispatcher-relevant state; ready -> in-progress remains one queued issue. */
+export function watchFingerprint(snapshot: WatchSnapshot, humans: string[]) {
+  const issues = snapshot.issues.map(issue => ({
+    number: issue.number,
+    queued: issue.labels.includes(LABELS.ready) || issue.labels.includes(LABELS.inProgress),
+    human: issue.labels.includes(LABELS.human),
+  })).sort((a, b) => a.number - b.number);
+  const pulls = snapshot.pulls.map(pull => ({
+    number: pull.number, headSha: pull.headSha, draft: pull.draft,
+    human: pull.labels.includes(LABELS.human),
+    humanComments: pull.comments.filter(comment => humans.includes(comment.author)).length,
+  })).sort((a, b) => a.number - b.number);
+  return JSON.stringify({ head: snapshot.head, issues, pulls });
+}
+
+export function roleForFolder(folder: string, repositoryPath: string) {
+  const path = folder.replaceAll('\\', '/').toLowerCase();
+  const repository = basename(repositoryPath.replaceAll('\\', '/')).toLowerCase();
+  if (/(^|[-/])sdd-plan-/.test(path)) return 'planner';
+  if (/(^|[-/])sdd-review-/.test(path)) return 'reviewer';
+  if (path.includes(`/workspace/${repository}`) || path.includes(`/workspace-${repository}`)) return 'dispatcher';
+  if (/(^|[-/])sdd-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:-\d+)?(?:[/.-]|$)/i.test(path)) return 'developer';
+  return 'other';
+}
 
 export function readConfig(root: string): Config {
   const path = join(root, '.sdd/factory.json');
@@ -153,11 +261,38 @@ function markers(pull: Pull, config: Config): Marker[] {
 
 export function plan(state: State, config: Config): Action[] {
   const actions: Action[] = [];
-  // Hub starts one run per delivery key. Pull request keys also carry a stale_hours window, so a run that died
-  // without leaving its marker is retried in the next window instead of never.
   const window = Math.floor(state.now.getTime() / (config.stale_hours * 3_600_000));
   const key = (...parts: (string | number)[]) => [...parts, window].join('-');
   const short = (sha: string) => sha.slice(0, 12);
+  const notices = [
+    ...(state.notice ? [state.notice] : []),
+    ...state.issues.filter(issue => issue.title === IMAGE_NOTICE && issue.number !== state.notice?.number),
+  ].sort((a, b) => a.number - b.number);
+
+  if (state.image === 'fresh') {
+    for (const notice of notices) actions.push({
+      kind: 'close-issue', number: notice.number, comment: noticeComment, reason: 'factory image is fresh',
+    });
+  } else if (state.image === 'stale') {
+    if (!notices.length) actions.push({
+      kind: 'create-issue', title: IMAGE_NOTICE, body: IMAGE_NOTICE_BODY, labels: [LABELS.human],
+      reason: 'factory image inputs changed',
+    });
+    else {
+      const notice = notices[0];
+      if (!notice.labels.includes(LABELS.human)) actions.push({
+        kind: 'label', target: 'issue', number: notice.number, add: [LABELS.human], remove: [],
+        reason: 'factory image rebuild notice',
+      });
+      if (notice.body !== IMAGE_NOTICE_BODY) actions.push({
+        kind: 'edit-issue', number: notice.number, body: IMAGE_NOTICE_BODY, reason: 'factory image rebuild notice',
+      });
+      for (const duplicate of notices.slice(1)) actions.push({
+        kind: 'close-issue', number: duplicate.number, comment: `Duplicate notice; keeping #${notice.number} open.`,
+        reason: 'duplicate factory image rebuild notice',
+      });
+    }
+  }
 
   for (const pull of state.pulls) {
     if (pull.draft || pull.labels.includes(LABELS.human)) continue;
@@ -168,27 +303,26 @@ export function plan(state: State, config: Config): Action[] {
       && !pull.comments.some(r => r.author === pull.author && r.createdAt > c.createdAt));
 
     if (pending.length) {
-      const last = pending.at(-1)!;
-      actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
-        key: key('comment', pull.number, last.id), reason: `#${pull.number}: request from ${last.author}` });
+      if (state.image !== 'stale') {
+        const last = pending.at(-1)!;
+        actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
+          key: key('comment', pull.number, last.id), reason: `#${pull.number}: request from ${last.author}` });
+      }
       continue;
     }
-    // A head that cannot merge as it is (conflict, or behind a base that requires up-to-date branches) would be
-    // reviewed in vain: the developer rebases first, and the new head gets the review.
     if (pull.mergeable === 'conflict' || pull.mergeable === 'behind') {
-      actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
+      if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
         key: key('rebase', pull.number, short(pull.headSha)), reason: `#${pull.number}: ${pull.mergeable === 'conflict' ? 'conflicts with' : 'is behind'} the base branch` });
       continue;
     }
     if (!head) {
-      actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
+      if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
         key: key('review', pull.number, short(pull.headSha)), reason: `#${pull.number}: head ${short(pull.headSha)} not reviewed` });
       continue;
     }
     if (head.verdict === 'approve') {
       if (config.merge === 'auto' && pull.checks === 'pass' && pull.mergeable === 'clean') {
         actions.push({ kind: 'merge', pr: pull.number, reason: `#${pull.number}: approved, checks passed` });
-        // The merge closes the issue; drop its work label so closed issues do not look busy.
         if (issue) actions.push({ kind: 'label', target: 'issue', number: issue, add: [], remove: [LABELS.inProgress], reason: `#${issue}: delivered` });
       } else if (pull.checks === 'fail') {
         actions.push({ kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
@@ -198,10 +332,9 @@ export function plan(state: State, config: Config): Action[] {
       }
       continue;
     }
-    // The developer answered this review without new commits (e.g. disputes a finding): review the same commit again.
     const answer = pull.comments.filter(c => c.author === pull.author && c.body.match(FIXED)?.[1] === pull.headSha).at(-1);
     if (answer && answer.createdAt > head.at) {
-      actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
+      if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
         key: key('review', pull.number, short(pull.headSha), answer.id), reason: `#${pull.number}: developer answered the review` });
       continue;
     }
@@ -213,30 +346,27 @@ export function plan(state: State, config: Config): Action[] {
         body: `The factory stopped after ${rounds} change requests. Decide how to proceed (comment \`@sdd\` with instructions), then remove \`sdd:needs-human\`.` });
       continue;
     }
-    actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
+    if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
       key: key('fix', pull.number, short(pull.headSha), rounds), reason: `#${pull.number}: changes requested on ${short(pull.headSha)}` });
   }
 
   const linked = new Set(state.pulls.map(p => closedIssue(p.body)).filter((n): n is number => n !== undefined));
   const open = new Set(state.issues.map(i => i.number));
-  // An issue stopped for a person no longer holds a slot.
   const busy = state.issues.filter(i => i.labels.includes(LABELS.inProgress) && !i.labels.includes(LABELS.human));
   for (const issue of busy) {
     const idle = (state.now.getTime() - Date.parse(issue.updatedAt)) / 3_600_000;
     if (!linked.has(issue.number) && idle >= config.stale_hours) {
-      // No pull request means no run is left to retry: hand the issue back so `sdd:ready` restarts it.
       actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.human], remove: [LABELS.inProgress],
         reason: `#${issue.number}: no pull request after ${Math.floor(idle)} h` });
       actions.push({ kind: 'comment', target: 'issue', number: issue.number,
         body: `No factory pull request for ${Math.floor(idle)} hours. Check the run in Hub, then remove \`sdd:needs-human\` and add \`sdd:ready\` to start it again.` });
     }
   }
-
   let slots = config.max_parallel - busy.length;
   const ready = state.issues
     .filter(i => i.labels.includes(LABELS.ready) && !i.labels.includes(LABELS.inProgress) && !i.labels.includes(LABELS.human))
     .sort((a, b) => a.number - b.number);
-  for (const issue of ready) {
+  if (state.image !== 'stale') for (const issue of ready) {
     if (slots <= 0) break;
     const waiting = dependencies(issue.body).filter(d => open.has(d) || !state.closed.has(d));
     if (waiting.length) continue;
@@ -247,8 +377,6 @@ export function plan(state: State, config: Config): Action[] {
       reason: `#${issue.number}: started` });
   }
 
-  // Plan: main owes work no open issue names, and the queue is short. One planner per main commit; a planner
-  // that died is retried in the next stale_hours window.
   if (config.plan === 'auto' && config.triggers.plan && state.work?.testsConfigured && state.head) {
     const room = planSlots(state, config);
     const todo = unplanned(state.issues, state.work);
@@ -263,8 +391,11 @@ export function plan(state: State, config: Config): Action[] {
 
 /* ---------- GitHub and Hub I/O ---------- */
 
-function run(command: string, args: string[], cwd: string): string {
-  return execFileSync(command, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+function run(command: string, args: string[], cwd: string, timeout?: number): string {
+  return execFileSync(command, args, {
+    cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
+    maxBuffer: 64 * 1024 * 1024, ...(timeout ? { timeout } : {}),
+  });
 }
 const gh = (cwd: string, ...args: string[]) => run('gh', args, cwd);
 
@@ -292,8 +423,10 @@ export function checksOf(rollup: GhCheck[]): Checks {
 export function gather(cwd: string, now = new Date(), work = false): State {
   // All open issues: any of them may name work (`Change:`, `Criteria:`), whatever its labels.
   const list = JSON.parse(gh(cwd, 'issue', 'list', '--state', 'open', '--limit', '1000',
-    '--json', 'number,labels,body,updatedAt')) as { number: number; labels: { name: string }[]; body: string; updatedAt: string }[];
-  const issues = new Map<number, Issue>(list.map(i => [i.number, { number: i.number, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt }]));
+    '--json', 'number,title,labels,body,updatedAt')) as { number: number; title: string; labels: { name: string }[]; body: string; updatedAt: string }[];
+  const issues = new Map<number, Issue>(list.map(i => [i.number, {
+    number: i.number, title: i.title, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt,
+  }]));
   const raw = JSON.parse(gh(cwd, 'pr', 'list', '--state', 'open', '--label', LABELS.factory, '--limit', '100',
     '--json', 'number,author,headRefOid,isDraft,mergeable,mergeStateStatus,labels,body')) as {
     number: number; author: { login: string; is_bot?: boolean }; headRefOid: string; isDraft: boolean;
@@ -338,7 +471,11 @@ export function gather(cwd: string, now = new Date(), work = false): State {
     const { state: issueState } = JSON.parse(gh(cwd, 'issue', 'view', String(n), '--json', 'state')) as { state: string };
     if (issueState === 'CLOSED') closed.add(n);
   }
-  const state: State = { issues: [...issues.values()], pulls, closed, now };
+  const allIssues = [...issues.values()];
+  const state: State = {
+    issues: allIssues, pulls, closed, now, image: imageStateFor(cwd),
+    notice: allIssues.find(issue => issue.title === IMAGE_NOTICE),
+  };
   if (work) {
     state.work = JSON.parse(run(process.execPath, [join(cwd, '.sdd/sdd.ts'), 'gaps'], cwd)) as Work;
     state.head = run('git', ['rev-parse', 'HEAD'], cwd).trim();
@@ -359,7 +496,13 @@ export function apply(cwd: string, actions: Action[], log: (line: string) => voi
       } else if (action.kind === 'label') {
         gh(cwd, action.target, 'edit', String(action.number),
           ...action.add.flatMap(l => ['--add-label', l]), ...action.remove.flatMap(l => ['--remove-label', l]));
-      } else gh(cwd, action.target, 'comment', String(action.number), '--body', action.body);
+      } else if (action.kind === 'comment') gh(cwd, action.target, 'comment', String(action.number), '--body', action.body);
+      else if (action.kind === 'create-issue') {
+        gh(cwd, 'issue', 'create', '--title', action.title, '--body', action.body,
+          ...action.labels.flatMap(label => ['--label', label]));
+      } else if (action.kind === 'edit-issue') {
+        gh(cwd, 'issue', 'edit', String(action.number), '--body', action.body);
+      } else gh(cwd, 'issue', 'close', String(action.number), '--comment', action.comment);
       if (action.kind === 'merge') merged++;
       log('ok   ' + describe(action));
     } catch (error) {
@@ -373,6 +516,9 @@ export function apply(cwd: string, actions: Action[], log: (line: string) => voi
 function describe(action: Action): string {
   if (action.kind === 'run') return `run ${action.trigger} ${JSON.stringify(action.inputs)} (${action.reason})`;
   if (action.kind === 'comment') return `comment ${action.target} #${action.number}`;
+  if (action.kind === 'create-issue') return `create issue "${action.title}" (${action.reason})`;
+  if (action.kind === 'edit-issue') return `edit issue #${action.number} (${action.reason})`;
+  if (action.kind === 'close-issue') return `close issue #${action.number} (${action.reason})`;
   return `${action.kind} ${'reason' in action ? action.reason : ''}`;
 }
 
@@ -402,15 +548,690 @@ export function tick(root: string, here = false) {
   return run('docker', ['exec', '--user', 'paseo', '-w', cwd, `${project}-daemon-1`, 'paseo', 'hub', 'run', name], root);
 }
 
+function parseJsonOutput(text: string): unknown {
+  const start = text.search(/[{\[]/);
+  if (start < 0) throw new Error('command did not return JSON');
+  return JSON.parse(text.slice(start));
+}
+
+function waitMs(ms: number) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function step(text: string) {
+  console.log('\n== ' + text);
+}
+
+function show(text: string) {
+  if (text.trim()) process.stdout.write(text.endsWith('\n') ? text : text + '\n');
+}
+
+function containerName(root: string) {
+  const env = readFileSync(join(root, '.paseo/factory/.env'), 'utf8');
+  const project = env.match(/^COMPOSE_PROJECT_NAME\s*=\s*(.+)$/m)?.[1].trim().replace(/^['"]|['"]$/g, '');
+  if (!project) throw new Error('COMPOSE_PROJECT_NAME missing in .paseo/factory/.env');
+  return project + '-daemon-1';
+}
+
+function containerExec(
+  root: string, container: string, args: string[], cwd?: string, environment?: Record<string, string>, timeout = 120_000,
+) {
+  const options = ['exec', '--user', 'paseo'];
+  for (const [key, value] of Object.entries(environment ?? {})) options.push('-e', `${key}=${value}`);
+  if (cwd) options.push('-w', cwd);
+  options.push(container, ...args);
+  return run('docker', options, root, timeout);
+}
+
+function inspectContainer(root: string, container: string) {
+  const data = JSON.parse(run('docker', ['inspect', container], root)) as { State: {
+    Status: string; Health?: { Status: string };
+  } }[];
+  return data[0].State;
+}
+
+function waitHealthy(root: string, container: string, timeout = 10 * 60_000) {
+  const until = Date.now() + timeout;
+  while (Date.now() < until) {
+    const state = inspectContainer(root, container);
+    if (state.Status === 'running' && state.Health?.Status === 'healthy') return;
+    waitMs(5_000);
+  }
+  const state = inspectContainer(root, container);
+  throw new Error(`daemon did not become healthy (status ${state.Status}, health ${state.Health?.Status ?? 'missing'})`);
+}
+
+function listContainerAgents(root: string, container: string, cwd: string) {
+  const listed = parseJsonOutput(containerExec(root, container, ['paseo', 'ls', '--json', '--background'], cwd));
+  if (!Array.isArray(listed)) throw new Error('paseo ls --json did not return an array');
+  return listed as ListedAgent[];
+}
+
+function factoryIdle(root: string, container: string, cwd: string) {
+  return !listContainerAgents(root, container, cwd).some(agentRunning);
+}
+
+function waitForIdle(root: string, container: string, cwd: string, force: boolean, timeout = 10 * 60_000) {
+  if (force) {
+    console.log('Force: skipping the agent wait.');
+    return;
+  }
+  const until = Date.now() + timeout;
+  let announced = false;
+  while (Date.now() < until) {
+    if (factoryIdle(root, container, cwd)) {
+      console.log('No active agent runs.');
+      return;
+    }
+    if (!announced) {
+      console.log('Waiting for active agent runs to finish (use --force to skip).');
+      announced = true;
+    }
+    waitMs(5_000);
+  }
+  throw new Error('timed out waiting for factory agent runs; use --force to upgrade anyway');
+}
+
+function markerFromContainer(root: string, container: string): ImageMarker | undefined {
+  const script = `const fs=require('node:fs');const p='/home/paseo/.sdd-factory/image.json';process.stdout.write(fs.existsSync(p)?fs.readFileSync(p,'utf8'):'null')`;
+  const value = JSON.parse(containerExec(root, container, ['node', '-e', script]));
+  return value && typeof value.imageHash === 'string' && typeof value.settingsHash === 'string' ? value : undefined;
+}
+
+function writeMarkerToContainer(root: string, container: string, marker: ImageMarker) {
+  const data = Buffer.from(JSON.stringify(marker) + '\n').toString('base64');
+  const script = `const fs=require('node:fs');const p='/home/paseo/.sdd-factory';fs.mkdirSync(p,{recursive:true});fs.writeFileSync(p+'/image.json',Buffer.from(process.argv[1],'base64'))`;
+  containerExec(root, container, ['node', '-e', script, data]);
+}
+
+function archiveFactory(root: string) {
+  const temporary = mkdtempSync(join(tmpdir(), 'sdd-factory-build-'));
+  try {
+    const archive = execFileSync('git', ['archive', 'origin/main', '.paseo/factory'], {
+      cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    });
+    execFileSync('tar', ['-x', '-f', '-', '-C', temporary], {
+      cwd: root, input: archive, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true,
+    });
+    const factoryDir = join(temporary, '.paseo/factory');
+    copyFileSync(join(root, '.paseo/factory/.env'), join(factoryDir, '.env'));
+    const settings = join(root, '.paseo/factory/omp-settings.json').replaceAll('\\', '/');
+    writeFileSync(join(factoryDir, 'upgrade.compose.yml'), JSON.stringify({
+      services: { daemon: { volumes: [{
+        type: 'bind', source: settings, target: '/usr/local/lib/sdd-factory/omp-settings.json', read_only: true,
+      }] } },
+    }));
+    return { temporary, factoryDir };
+  } catch (error) {
+    rmSync(temporary, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+function compose(root: string, factoryDir: string, project: string, args: string[], timeout = 10 * 60_000) {
+  return run('docker', [
+    'compose', '--project-directory', factoryDir, '--project-name', project,
+    '-f', join(factoryDir, 'compose.yml'), '-f', join(factoryDir, 'upgrade.compose.yml'), ...args,
+  ], root, timeout);
+}
+
+function remoteImageHash(root: string, ref = 'origin/main') {
+  return normalizedHash(IMAGE_FILES.map(name => [
+    name, run('git', ['show', `${ref}:.paseo/factory/${name}`], root),
+  ]));
+}
+
+export function upgrade(root: string, force = false): number {
+  let archive: ReturnType<typeof archiveFactory> | undefined;
+  try {
+    step('Fetch origin');
+    show(run('git', ['fetch'], root));
+    step('Prepare isolated build context from origin/main');
+    archive = archiveFactory(root);
+    const hashes: ImageHashes = {
+      imageHash: hashImageInputs(archive.factoryDir),
+      settingsHash: normalizedHash([['omp-settings.json', readFileSync(join(root, '.paseo/factory/omp-settings.json'), 'utf8')]]),
+    };
+    const container = containerName(root);
+    const { cwd } = triggerFile(root, 'sdd-dispatch');
+    const project = container.replace(/-daemon-1$/, '');
+
+    step('Ensure the daemon is running and healthy');
+    if (inspectContainer(root, container).Status !== 'running') show(run('docker', ['start', container], root));
+    waitHealthy(root, container);
+    step('Wait for agent runs to finish');
+    waitForIdle(root, container, cwd, force);
+
+    const marker = markerFromContainer(root, container);
+    const decision = upgradeDecision(marker, hashes);
+    step(`Image decision: ${decision}`);
+    if (decision === 'rebuild') show(compose(root, archive.factoryDir, project, ['up', '-d', '--build']));
+    else if (decision === 'restart') show(compose(root, archive.factoryDir, project, ['restart']));
+    else console.log('Factory image and OMP settings are unchanged.');
+    if (decision !== 'none') {
+      step('Wait for the daemon to become healthy');
+      waitHealthy(root, container);
+      writeMarkerToContainer(root, container, hashes);
+    }
+
+    step('Pull origin/main in the container');
+    const token = gh(root, 'auth', 'token').trim();
+    show(containerExec(root, container, [
+      'git', '-c', 'credential.helper=!gh auth git-credential', 'pull', '--ff-only', 'origin', 'main',
+    ], cwd, { GH_TOKEN: token }));
+    step('Install .sdd dependencies');
+    show(containerExec(root, container, ['npm', 'ci', '--prefix', '.sdd'], cwd, undefined, 15 * 60_000));
+    step('Validate Hub trigger deployment');
+    show(containerExec(root, container, ['paseo', 'hub', 'deploy', '--dry-run'], cwd));
+    step('Deploy Hub triggers');
+    show(containerExec(root, container, ['paseo', 'hub', 'deploy'], cwd));
+    step('Doctor');
+    const result = doctor(root);
+    console.log(JSON.stringify(result, null, 2));
+    return result.ok ? 0 : 1;
+  } catch (error) {
+    console.error('upgrade: ' + errorText(error).slice(0, 4000));
+    return 1;
+  } finally {
+    if (archive) rmSync(archive.temporary, { recursive: true, force: true });
+  }
+}
+
+type DoctorCheck = { id: string; ok: boolean; detail: string; fix: string };
+export type DoctorResult = { ok: boolean; checks: DoctorCheck[] };
+
+export function doctor(root: string, runTests = false): DoctorResult {
+  const checks: DoctorCheck[] = [];
+  const check = (id: string, fix: string, action: () => string) => {
+    try {
+      checks.push({ id, ok: true, detail: action(), fix });
+    } catch (error) {
+      checks.push({ id, ok: false, detail: errorText(error).slice(0, 800), fix });
+    }
+  };
+  let triggerFiles: Record<string, string> = {};
+  let triggerReadError = '';
+  try {
+    const triggersDir = join(root, '.paseo/triggers');
+    triggerFiles = Object.fromEntries(readdirSync(triggersDir).filter(name => name.endsWith('.yml'))
+      .map(name => [name, readFileSync(join(triggersDir, name), 'utf8')]));
+  } catch (error) {
+    triggerReadError = errorText(error);
+  }
+  const required = ['sdd-deliver.yml', 'sdd-review.yml', 'sdd-plan.yml', 'sdd-dispatch.yml'];
+  check('trigger-placeholders', 'Replace every REPLACE_* value in .paseo/triggers/*.yml.', () => {
+    if (triggerReadError) throw new Error(triggerReadError);
+    const missing = required.filter(name => !triggerFiles[name]);
+    const placeholders = Object.keys(triggerFiles).filter(name => triggerFiles[name].includes('REPLACE_'));
+    if (missing.length || placeholders.length) throw new Error(`missing ${missing.join(', ') || 'none'}; placeholders ${placeholders.join(', ') || 'none'}`);
+    return `${Object.keys(triggerFiles).length} trigger files have no placeholders`;
+  });
+
+  let container = '';
+  let cwd = '';
+  try {
+    container = containerName(root);
+    cwd = triggerFile(root, 'sdd-dispatch').cwd;
+  } catch {
+    // The corresponding checks report the invalid local configuration.
+  }
+  check('triggers-deployed', 'Deploy the product triggers with `paseo hub deploy` in the container.', () => {
+    if (!container || !cwd) throw new Error('container name or dispatcher cwd is unavailable');
+    if (triggerReadError) throw new Error(triggerReadError);
+    const script = `
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{execFileSync}=require('node:child_process'),{isDeepStrictEqual}=require('node:util');
+const yaml=require('./.sdd/node_modules/yaml'),sources=JSON.parse(Buffer.from(process.argv[1],'base64').toString('utf8'));
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'sdd-doctor-'));
+try {
+  execFileSync('paseo',['hub','export',dir,'--json'],{encoding:'utf8',stdio:['ignore','pipe','pipe']});
+  const actual=new Map(fs.readdirSync(dir).filter(name=>fs.statSync(path.join(dir,name)).isFile())
+    .map(name=>yaml.parse(fs.readFileSync(path.join(dir,name),'utf8'))).map(doc=>[doc.name,doc]));
+  const expected=new Map(Object.values(sources).map(text=>{const doc=yaml.parse(text);return[doc.name,doc]}));
+  const missing=[],different=[];
+  for(const [name,doc] of expected) {
+    const deployed=actual.get(name);
+    if(!deployed) missing.push(name);
+    else if(!isDeepStrictEqual(doc,deployed)) different.push(name);
+  }
+  const dispatch=[...expected.keys()].find(name=>name.endsWith('-dispatch'));
+  const prefix=dispatch?.slice(0,-'dispatch'.length);
+  const extra=[...actual.keys()].filter(name=>prefix&&name.startsWith(prefix)&&!expected.has(name));
+  const problems=[...missing.map(name=>'missing '+name),...different.map(name=>'different '+name),...extra.map(name=>'unexpected '+name)];
+  process.stdout.write(JSON.stringify({ok:!problems.length,detail:problems.length?problems.join(', '):expected.size+' product triggers match'}));
+} finally { fs.rmSync(dir,{recursive:true,force:true}); }`;
+    const payload = Buffer.from(JSON.stringify(triggerFiles)).toString('base64');
+    const result = parseJsonOutput(containerExec(root, container, ['node', '-e', script, payload], cwd)) as { ok: boolean; detail: string };
+    if (!result.ok) throw new Error(result.detail);
+    return result.detail;
+  });
+  check('deploy-dry-run', 'Run `node .sdd/factory.ts upgrade` to redeploy valid triggers.', () => {
+    if (!container || !cwd) throw new Error('container name or dispatcher cwd is unavailable');
+    return containerExec(root, container, ['paseo', 'hub', 'deploy', '--dry-run'], cwd).trim() || 'Hub dry-run passed';
+  });
+  check('container-health', 'Start the daemon with `docker compose up -d` and resolve its health check.', () => {
+    if (!container) throw new Error('COMPOSE_PROJECT_NAME is unavailable');
+    const state = inspectContainer(root, container);
+    if (state.Status !== 'running' || state.Health?.Status !== 'healthy') throw new Error(`status ${state.Status}; health ${state.Health?.Status ?? 'missing'}`);
+    return 'container running and healthy';
+  });
+  check('hub-connection', 'Connect the daemon to Hub and grant `hub.execute`.', () => {
+    if (!container) throw new Error('COMPOSE_PROJECT_NAME is unavailable');
+    const status = parseJsonOutput(containerExec(root, container, ['paseo', 'hub', 'status', '--json']));
+    const text = JSON.stringify(status).toLowerCase();
+    if (!text.includes('connected') || !text.includes('hub.execute')) throw new Error(JSON.stringify(status));
+    return 'connected with hub.execute';
+  });
+  check('omp-provider', 'Enable the OMP provider in the daemon config and sign in to OMP.', () => {
+    if (!container) throw new Error('COMPOSE_PROJECT_NAME is unavailable');
+    const providers = parseJsonOutput(containerExec(root, container, ['paseo', 'provider', 'ls', '--json'])) as { provider: string; enabled: string }[];
+    const omp = providers.find(provider => provider.provider === 'omp');
+    if (!omp || omp.enabled.toLowerCase() !== 'enabled') throw new Error('OMP provider is not enabled');
+    const models = parseJsonOutput(containerExec(root, container, ['paseo', 'provider', 'models', 'omp', '--json'])) as unknown[];
+    if (!Array.isArray(models) || !models.length) throw new Error('OMP has no available models');
+    return `${models.length} OMP models available`;
+  });
+
+  let originHead = '';
+  check('origin-main', 'Fetch the host repository and make sure origin/main is available.', () => {
+    show(run('git', ['fetch'], root));
+    originHead = run('git', ['rev-parse', 'origin/main'], root).trim();
+    return `origin/main ${originHead}`;
+  });
+  check('clone-main', 'Fast-forward the container clone to the host origin/main and keep it clean.', () => {
+    if (!container || !cwd || !originHead) throw new Error('host origin/main or container clone is unavailable');
+    const branch = containerExec(root, container, ['git', 'branch', '--show-current'], cwd).trim();
+    const head = containerExec(root, container, ['git', 'rev-parse', 'HEAD'], cwd).trim();
+    const dirty = containerExec(root, container, ['git', 'status', '--porcelain'], cwd).trim();
+    if (branch !== 'main' || dirty || head !== originHead) throw new Error(`branch ${branch}; clean ${!dirty}; HEAD ${head}; origin/main ${originHead}`);
+    return `clean main at ${head}`;
+  });
+  check('sdd-dependencies', 'Run `npm ci --prefix .sdd` in the container clone.', () => {
+    if (!container || !cwd) throw new Error('container clone is unavailable');
+    containerExec(root, container, ['test', '-d', '.sdd/node_modules'], cwd);
+    return '.sdd/node_modules is present';
+  });
+  check('image-marker', 'Run `node .sdd/factory.ts upgrade` on the host.', () => {
+    if (!container) throw new Error('COMPOSE_PROJECT_NAME is unavailable');
+    const marker = markerFromContainer(root, container);
+    const current: ImageHashes = {
+      imageHash: remoteImageHash(root),
+      settingsHash: normalizedHash([['omp-settings.json', readFileSync(join(root, '.paseo/factory/omp-settings.json'), 'utf8')]]),
+    };
+    const decision = upgradeDecision(marker, current);
+    if (decision !== 'none') throw new Error(`image marker requires ${decision}`);
+    return 'daemon image and OMP settings match the current inputs';
+  });
+  check('github-labels', 'Run `node .sdd/factory.ts labels` to create the factory labels.', () => {
+    if (!container) throw new Error('COMPOSE_PROJECT_NAME is unavailable');
+    const token = gh(root, 'auth', 'token').trim();
+    const labels = parseJsonOutput(containerExec(root, container, ['gh', 'label', 'list', '--json', 'name', '--limit', '1000'],
+      cwd || undefined, { GH_TOKEN: token })) as { name: string }[];
+    const names = new Set(labels.map(label => label.name));
+    const missing = Object.values(LABELS).filter(name => !names.has(name));
+    if (missing.length) throw new Error(`missing ${missing.join(', ')}`);
+    return `${Object.values(LABELS).length} factory labels exist`;
+  });
+  check('factory-config', 'Set `.sdd/factory.json` humans and configure `.sdd/settings.json` before enabling planning.', () => {
+    const factory = readConfig(root);
+    const settings = JSON.parse(readFileSync(join(root, '.sdd/settings.json'), 'utf8')) as { test_command?: unknown };
+    if (!factory.humans.length) throw new Error('.sdd/factory.json humans is empty');
+    if (factory.plan === 'auto' && (!Array.isArray(settings.test_command) || !settings.test_command.length)) {
+      throw new Error('plan: auto requires a non-empty test_command in .sdd/settings.json');
+    }
+    return `valid; ${factory.humans.length} human(s); plan ${factory.plan}`;
+  });
+  if (runTests) check('sdd-check', 'Fix the failing SDD criteria or acceptance tests.', () => {
+    if (!container || !cwd) throw new Error('container clone is unavailable');
+    return containerExec(root, container, ['node', '.sdd/sdd.ts', 'check'], cwd, undefined, 30 * 60_000).trim() || 'sdd check passed';
+  });
+  return { ok: checks.every(result => result.ok), checks };
+}
+
+export function sinceTimestamp(value: string, now = Date.now()) {
+  const match = value.match(/^(\d+)([smhdw])$/i);
+  if (!match) throw new Error('--since must be a duration such as 7d, 12h or 30m');
+  const amount = Number(match[1]);
+  const units: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 };
+  return now - amount * units[match[2].toLowerCase()];
+}
+
+type StatsBucket = {
+  folder?: string; model?: string; provider?: string; timestamp?: number;
+  totalRequests?: number; successfulRequests?: number; failedRequests?: number;
+  totalInputTokens?: number; totalOutputTokens?: number; totalCacheReadTokens?: number; totalCacheWriteTokens?: number;
+  totalCost?: number; unpricedRequests?: number; requests?: number; cost?: number;
+};
+
+function sumMetrics(target: Record<string, number>, bucket: StatsBucket) {
+  for (const key of ['totalRequests', 'successfulRequests', 'failedRequests', 'totalInputTokens', 'totalOutputTokens',
+    'totalCacheReadTokens', 'totalCacheWriteTokens', 'unpricedRequests', 'requests', 'cost', 'totalCost'] as const) {
+    if (typeof bucket[key] === 'number') target[key] = (target[key] ?? 0) + bucket[key]!;
+  }
+}
+
+export function costReport(stats: { byFolder?: StatsBucket[]; costSeries?: StatsBucket[] }, usage: unknown, repositoryPath: string, since: string, now = Date.now()) {
+  const cutoff = sinceTimestamp(since, now);
+  const roleBuckets = new Map<string, { role: string; folders: string[]; metrics: Record<string, number> }>();
+  for (const folder of stats.byFolder ?? []) {
+    const role = roleForFolder(folder.folder ?? '', repositoryPath);
+    const value = roleBuckets.get(role) ?? { role, folders: [], metrics: {} };
+    if (folder.folder) value.folders.push(folder.folder);
+    sumMetrics(value.metrics, folder);
+    roleBuckets.set(role, value);
+  }
+  const byModel = new Map<string, { model: string; provider: string; requests: number; cost: number; unpricedRequests: number }>();
+  const byDay = new Map<string, { day: string; requests: number; cost: number; unpricedRequests: number; models: Map<string, { model: string; provider: string; requests: number; cost: number }> }>();
+  for (const row of stats.costSeries ?? []) {
+    if (typeof row.timestamp !== 'number' || row.timestamp < cutoff) continue;
+    const model = row.model ?? 'unknown';
+    const provider = row.provider ?? 'unknown';
+    const key = provider + '/' + model;
+    const requests = row.requests ?? 0;
+    const cost = row.cost ?? 0;
+    const unpricedRequests = row.unpricedRequests ?? 0;
+    const modelTotal = byModel.get(key) ?? { model, provider, requests: 0, cost: 0, unpricedRequests: 0 };
+    modelTotal.requests += requests;
+    modelTotal.cost += cost;
+    modelTotal.unpricedRequests += unpricedRequests;
+    byModel.set(key, modelTotal);
+    const day = new Date(row.timestamp).toISOString().slice(0, 10);
+    const dayTotal = byDay.get(day) ?? { day, requests: 0, cost: 0, unpricedRequests: 0, models: new Map() };
+    dayTotal.requests += requests;
+    dayTotal.cost += cost;
+    dayTotal.unpricedRequests += unpricedRequests;
+    const dailyModel = dayTotal.models.get(key) ?? { model, provider, requests: 0, cost: 0 };
+    dailyModel.requests += requests;
+    dailyModel.cost += cost;
+    dayTotal.models.set(key, dailyModel);
+    byDay.set(day, dayTotal);
+  }
+  return {
+    since, sinceTimestamp: cutoff,
+    rolePeriod: 'all-time folder totals (OMP does not expose a folder-by-day series)',
+    byRole: [...roleBuckets.values()].sort((a, b) => a.role.localeCompare(b.role)),
+    byModel: [...byModel.values()].sort((a, b) => (a.provider + a.model).localeCompare(b.provider + b.model)),
+    byDay: [...byDay.values()].sort((a, b) => a.day.localeCompare(b.day)).map(day => ({
+      ...day, models: [...day.models.values()].sort((a, b) => (a.provider + a.model).localeCompare(b.provider + b.model)),
+    })),
+    paseoUsage: usage,
+  };
+}
+
+function statsFromContainer(root: string, container: string, args: string[], cwd?: string, environment?: Record<string, string>) {
+  return containerExec(root, container, args, cwd, environment);
+}
+
+export function costs(root: string, since = '7d') {
+  const container = containerName(root);
+  const stats = parseJsonOutput(statsFromContainer(root, container, ['omp', 'stats', '--json'])) as {
+    byFolder?: StatsBucket[]; costSeries?: StatsBucket[];
+  };
+  let usage: unknown;
+  try {
+    usage = parseJsonOutput(statsFromContainer(root, container, ['paseo', 'usage', '--json']));
+  } catch (error) {
+    usage = { error: errorText(error) };
+  }
+  const repositoryPath = triggerFile(root, 'sdd-dispatch').cwd;
+  return costReport(stats, usage, repositoryPath, since);
+}
+
+type WatchRepository = { owner: string; name: string };
+function watchRepository(root: string): WatchRepository {
+  const data = JSON.parse(gh(root, 'repo', 'view', '--json', 'owner,name')) as { owner: { login: string }; name: string };
+  return { owner: data.owner.login, name: data.name };
+}
+
+function readWatchSnapshot(root: string, repository: WatchRepository): WatchSnapshot {
+  const query = `query($owner:String!,$name:String!){
+    repository(owner:$owner,name:$name){
+      defaultBranchRef{target{oid}}
+      issues(states:OPEN,first:100){nodes{number labels(first:100){nodes{name}}}}
+      pullRequests(states:OPEN,first:100){nodes{number headRefOid isDraft labels(first:100){nodes{name}} comments(first:100){nodes{author{login}}}}}
+    }
+  }`;
+  const response = JSON.parse(gh(root, 'api', 'graphql', '-F', `owner=${repository.owner}`, '-F', `name=${repository.name}`, '-f', `query=${query}`)) as {
+    errors?: { message: string }[];
+    data: { repository: {
+      defaultBranchRef: { target: { oid: string } };
+      issues: { nodes: { number: number; labels: { nodes: { name: string }[] } }[] };
+      pullRequests: { nodes: {
+        number: number; headRefOid: string; isDraft: boolean; labels: { nodes: { name: string }[] };
+        comments: { nodes: { author: { login: string } | null }[] };
+      }[] };
+    } };
+  };
+  if (response.errors?.length) throw new Error(response.errors.map(error => error.message).join('; '));
+  const data = response.data.repository;
+  return {
+    head: data.defaultBranchRef.target.oid,
+    issues: data.issues.nodes.map(issue => ({ number: issue.number, labels: issue.labels.nodes.map(label => label.name) })),
+    pulls: data.pullRequests.nodes.filter(pull => pull.labels.nodes.some(label => label.name === LABELS.factory))
+      .map(pull => ({
+        number: pull.number, headSha: pull.headRefOid, draft: pull.isDraft,
+        labels: pull.labels.nodes.map(label => label.name),
+        comments: pull.comments.nodes.map(comment => ({ author: comment.author?.login ?? '' })),
+      })),
+  };
+}
+
+function mainChangesFactoryFiles(root: string, from: string, to: string) {
+  run('git', ['fetch', 'origin', 'main'], root);
+  return run('git', ['diff', '--name-only', from, to], root).split(/\r?\n/)
+    .some(file => file.startsWith('.sdd/') || file.startsWith('.paseo/'));
+}
+
+export function watch(root: string, noUpgrade = false): never {
+  const repository = watchRepository(root);
+  const config = readConfig(root);
+  const container = containerName(root);
+  const dispatchCwd = triggerFile(root, 'sdd-dispatch').cwd;
+  let previous: WatchSnapshot | undefined;
+  let previousFingerprint = '';
+  let tickPending = false;
+  let quietSince = 0;
+  let lastTick = 0;
+  let pendingMainDiff: { from: string; to: string } | undefined;
+  let pendingUpgrade = false;
+
+  const observe = (snapshot: WatchSnapshot) => {
+    const fingerprint = watchFingerprint(snapshot, config.humans);
+    if (previous && fingerprint !== previousFingerprint) {
+      tickPending = true;
+      quietSince = Date.now();
+      if (snapshot.head !== previous.head) pendingMainDiff = { from: previous.head, to: snapshot.head };
+      console.log(`watch: factory state changed at main ${snapshot.head.slice(0, 12)}`);
+    }
+    previous = snapshot;
+    previousFingerprint = fingerprint;
+  };
+
+  while (true) {
+    try {
+      observe(readWatchSnapshot(root, repository));
+      if (tickPending && Date.now() - quietSince < 20_000) {
+        waitMs(20_000 - (Date.now() - quietSince));
+        observe(readWatchSnapshot(root, repository));
+      }
+      if (pendingMainDiff) {
+        const diff = pendingMainDiff;
+        try {
+          if (mainChangesFactoryFiles(root, diff.from, diff.to)) {
+            if (noUpgrade) console.log('watch: main changed .sdd/ or .paseo/; run `node .sdd/factory.ts upgrade` on the host.');
+            else pendingUpgrade = true;
+          }
+          pendingMainDiff = undefined;
+        } catch (error) {
+          console.error('watch: main diff failed; retrying next cycle: ' + errorText(error).slice(0, 500));
+        }
+      }
+      if (pendingUpgrade && factoryIdle(root, container, dispatchCwd)) {
+        console.log('watch: factory idle; upgrading the daemon.');
+        if (upgrade(root) === 0) pendingUpgrade = false;
+        else console.error('watch: upgrade failed; retrying next cycle.');
+      }
+      if (tickPending && Date.now() - quietSince >= 20_000 && Date.now() - lastTick >= 120_000) {
+        try {
+          console.log('watch: starting dispatcher tick.');
+          show(tick(root));
+          lastTick = Date.now();
+          tickPending = false;
+        } catch (error) {
+          console.error('watch: tick failed; retrying next cycle: ' + errorText(error).slice(0, 500));
+        }
+      }
+    } catch (error) {
+      console.error('watch: ' + errorText(error).slice(0, 1000));
+    }
+    waitMs(60_000);
+  }
+}
+
+export type SddUpdateDecision = 'up-to-date' | 'update';
+export function sddUpdateDecision(installed: string | undefined, target: string, explicitRef = false): SddUpdateDecision {
+  return !explicitRef && installed !== undefined
+    && installed.replace(/^v/i, '') === target.replace(/^v/i, '') ? 'up-to-date' : 'update';
+}
+
+export function buildSddUpdateBody(repository: string, tag: string, output: string) {
+  const release = `https://github.com/${repository}/releases/tag/${encodeURIComponent(tag)}`;
+  return `Updates SpecDrivenApproach to ${tag}.
+
+Release notes: ${release}
+
+#### Update output
+\`\`\`text
+${output.trim()}
+\`\`\`
+
+After merging, \`watch\` (or \`node .sdd/factory.ts upgrade\`) deploys it.
+`;
+}
+
+export function sddUpdate(root: string, args: string[]): number {
+  const refAt = args.indexOf('--ref');
+  const fromAt = args.indexOf('--from');
+  const repository = fromAt >= 0 ? args[fromAt + 1] : 'Kyziur/SpecDrivenApproach';
+  const explicitRef = refAt >= 0;
+  const dryRun = args.includes('--dry-run');
+  if (!repository || !/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error('--from must be owner/repository');
+  let tag = refAt >= 0 ? args[refAt + 1] : '';
+  if (refAt >= 0 && !tag) throw new Error('--ref requires a release tag');
+  if (!explicitRef) {
+    step(`Find latest release of ${repository}`);
+    const release = JSON.parse(gh(root, 'release', 'view', '--repo', repository, '--json', 'tagName')) as { tagName: string };
+    tag = release.tagName;
+  }
+  if (!/^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(tag)) throw new Error(`unsupported release tag: ${tag}`);
+  const manifestPath = join(root, '.sdd/install-manifest.json');
+  let installed: string | undefined;
+  try {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { sdaVersion?: unknown };
+    if (typeof manifest.sdaVersion === 'string') installed = manifest.sdaVersion;
+  } catch {
+    // Older installs did not record the installed release.
+  }
+  if (sddUpdateDecision(installed, tag, explicitRef) === 'up-to-date') {
+    console.log(`SpecDrivenApproach ${tag} is up to date.`);
+    return 0;
+  }
+
+  const releaseDir = mkdtempSync(join(tmpdir(), 'sdd-update-release-'));
+  let worktreeParent = '';
+  let worktree = '';
+  let worktreeAdded = false;
+  let keepWorktree = false;
+  let branch = '';
+  try {
+    step(`Download ${repository}@${tag}`);
+    const tarball = execFileSync('gh', ['api', `repos/${repository}/tarball/${tag}`], {
+      cwd: root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 128 * 1024 * 1024,
+    });
+    const archivePath = join(releaseDir, 'release.tar.gz');
+    writeFileSync(archivePath, tarball);
+    execFileSync('tar', ['-xzf', archivePath, '-C', releaseDir, '--strip-components=1'], {
+      cwd: root, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true,
+    });
+
+    step('Fetch product origin/main');
+    show(run('git', ['fetch'], root));
+    branch = `sdd/update-${tag}`;
+    const remoteBranch = run('git', ['ls-remote', '--heads', 'origin', `refs/heads/${branch}`], root).trim();
+    const currentRepo = JSON.parse(gh(root, 'repo', 'view', '--json', 'owner,name')) as { owner: { login: string } };
+    if (remoteBranch) {
+      const open = JSON.parse(gh(root, 'pr', 'list', '--state', 'open', '--head', `${currentRepo.owner.login}:${branch}`, '--json', 'url')) as { url: string }[];
+      if (open.length) {
+        for (const pr of open) console.log(pr.url);
+        throw new Error(`${branch} already has an open pull request`);
+      }
+      throw new Error(`${branch} already exists on origin without an open pull request`);
+    }
+
+    worktreeParent = mkdtempSync(join(tmpdir(), 'sdd-update-worktree-'));
+    worktree = join(worktreeParent, 'checkout');
+    step(`Create ${branch} from origin/main`);
+    run('git', ['worktree', 'add', '-b', branch, worktree, 'origin/main'], root);
+    worktreeAdded = true;
+
+    step(`Install SpecDrivenApproach ${tag}`);
+    const output = run(process.execPath, [join(releaseDir, 'bin/sdd.mjs'), 'update', worktree], root, 15 * 60_000);
+    show(output);
+    step('Install product SDD dependencies');
+    show(run('npm', ['ci', '--prefix', '.sdd'], worktree, 15 * 60_000));
+    step('Validate product specifications');
+    show(run(process.execPath, ['.sdd/sdd.ts', 'validate'], worktree, 15 * 60_000));
+    if (!run('git', ['status', '--porcelain', '--untracked-files=normal'], worktree).trim()) {
+      console.log('No product files changed by the update.');
+      return 0;
+    }
+
+    step('Commit the update');
+    run('git', ['add', '--all'], worktree);
+    show(run('git', ['commit', '-m', `chore(sdd): update SDD to ${tag}`], worktree));
+    const title = `chore(sdd): update SDD to ${tag}`;
+    const body = buildSddUpdateBody(repository, tag, output);
+    if (dryRun) {
+      console.log('Dry run: push and pull request creation skipped.');
+      console.log(`Worktree retained: ${worktree}`);
+      console.log('Pull request body:\n' + body);
+      keepWorktree = true;
+      return 0;
+    }
+    step('Push update branch');
+    show(run('git', ['push', '--set-upstream', 'origin', branch], worktree, 15 * 60_000));
+    step('Open the update pull request');
+    const url = gh(worktree, 'pr', 'create', '--base', 'main', '--title', title, '--body', body).trim();
+    console.log(url);
+    return 0;
+  } finally {
+    rmSync(releaseDir, { recursive: true, force: true });
+    if (worktreeParent && !keepWorktree) {
+      if (worktreeAdded) {
+        try {
+          run('git', ['worktree', 'remove', '--force', worktree], root);
+          run('git', ['branch', '-D', branch], root);
+        } catch (error) {
+          console.error('sdd-update: could not remove temporary worktree: ' + errorText(error).slice(0, 500));
+        }
+      }
+      rmSync(worktreeParent, { recursive: true, force: true });
+    }
+  }
+}
+
 const USAGE = `factory COMMAND (run from the product root)
 
-  dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale, plan (docs/factory.md)
-  tick [--here]          start the product's dispatcher trigger in Hub now: on the computer running the factory
-                         daemon, or --here inside its container (factory runs do this when they end)
+  dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale, plan
+  tick [--here]          start the product's dispatcher trigger in Hub now
+  upgrade [--force]      rebuild/restart the daemon from origin/main and deploy triggers
+  doctor [--tests]       check factory setup; optionally run sdd check in the container
+  watch [--no-upgrade]   poll GitHub for changes and tick the dispatcher
+  costs [--since 7d]     report OMP costs by role, model and day as JSON
+  sdd-update [--ref T] [--from O/R] [--dry-run]  open a manual SDD update pull request
   status                 work items and factory pull requests as JSON
-  unplanned              work main owes that no open issue names yet, and free planning slots, as JSON
+  unplanned              work main owes that no open issue names yet, and free planning slots
   labels                 create or update the factory labels on GitHub
-  profiles [--config P]  merge .paseo/profiles.json into the Paseo daemon config (default ~/.paseo/config.json)`;
+  profiles [--config P]  merge .paseo/profiles.json into the Paseo daemon config`;
 
 export function main(argv = process.argv.slice(2)) {
   const root = resolve('.');
@@ -437,6 +1258,19 @@ export function main(argv = process.argv.slice(2)) {
       }
       return failures ? 1 : 0;
     }
+    if (command === 'upgrade') return upgrade(root, rest.includes('--force'));
+    if (command === 'doctor') {
+      const result = doctor(root, rest.includes('--tests'));
+      console.log(JSON.stringify(result, null, 2));
+      return result.ok ? 0 : 1;
+    }
+    if (command === 'watch') return watch(root, rest.includes('--no-upgrade'));
+    if (command === 'costs') {
+      const at = rest.indexOf('--since');
+      console.log(JSON.stringify(costs(root, at >= 0 ? rest[at + 1] : '7d'), null, 2));
+      return 0;
+    }
+    if (command === 'sdd-update') return sddUpdate(root, rest);
     if (command === 'status') {
       const config = readConfig(root);
       const state = gather(root, new Date(), config.plan === 'auto');
