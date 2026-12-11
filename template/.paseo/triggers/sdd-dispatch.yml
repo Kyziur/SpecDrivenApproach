@@ -34,9 +34,19 @@ run:
       statuses: read
   max_runtime: 15m
   idle_timeout: 10m
+  output:
+    schema:
+      type: object
+      required: [summary]
+      additionalProperties: false
+      properties:
+        summary:
+          type: string
+          minLength: 1
+          description: The output of command 2, or the error of the command that failed.
   prompt: |
     Run exactly these two commands in the current directory and nothing else:
     1. git checkout -q main && git pull -q --ff-only origin main
     2. node .sdd/factory.ts dispatch
     Do not edit files, fix errors or retry. Call finish_execution with the output of command 2
-    (or the error of the command that failed) as the summary.
+    (or the error of the command that failed) as the summary, as your last tool call, alone in its turn.

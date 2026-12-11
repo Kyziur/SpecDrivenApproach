@@ -45,6 +45,9 @@ try {
   const userOwned = '.sdd/factory.json';
   assert.deepEqual(readFileSync(join(product, userOwned)), readFileSync(join(template, userOwned)));
   const manifest = JSON.parse(readFileSync(join(product, '.sdd/install-manifest.json'), 'utf8'));
+  const workflow = '.github/workflows/sdd-factory-image.yml';
+  assert(existsSync(join(product, workflow)));
+  assert.equal(manifest.files[workflow], undefined);
   assert.equal(manifest.files[userOwned], undefined);
   assert(existsSync(join(product, '.agents/skills/sdd/SKILL.md')));
   assert(existsSync(join(product, '.claude/skills/sdd/SKILL.md')));

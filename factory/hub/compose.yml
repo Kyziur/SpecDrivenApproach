@@ -36,6 +36,24 @@ services:
       factory:
         aliases: [hub]
 
+  # Keeps the Docker VM's clock on NTP time. Containers share the VM's kernel clock, so this service sets the clock
+  # of Hub and of every factory daemon on this machine. Docker Desktop's clock drifts, most after the computer
+  # sleeps; ahead of GitHub's, GitHub rejects Hub's App tokens ("'exp' is too far in the future") and runs fail.
+  # Polling every 64 s (maxpoll 6) and stepping any offset over 0.5 s corrects a jump after sleep within a minute.
+  clock:
+    image: alpine:3.22
+    restart: unless-stopped
+    cap_add: [SYS_TIME]
+    command: >-
+      sh -c "apk add --no-cache chrony >/dev/null
+      && printf 'pool pool.ntp.org iburst maxpoll 6\nserver time.cloudflare.com iburst maxpoll 6\nmakestep 0.5 -1\n' > /etc/chrony/chrony.conf
+      && exec chronyd -d -f /etc/chrony/chrony.conf"
+    healthcheck:
+      # Healthy once the clock is synchronised and within 0.5 s of NTP time.
+      test: ["CMD", "chronyc", "waitsync", "1", "0.5"]
+      interval: 60s
+      start_period: 60s
+
 networks:
   factory:
     name: sdd-factory

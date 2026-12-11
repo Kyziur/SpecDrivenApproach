@@ -1,0 +1,86 @@
+name: SDD factory image
+on:
+  pull_request:
+    paths:
+      - '.paseo/factory/**'
+      - '.github/workflows/sdd-factory-image.yml'
+      - '.sdd/settings.json'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/package.json'
+      - '**/package-lock.json'
+      - '**/*.csproj'
+      - 'global.json'
+      - '**/tests/**'
+  push:
+    branches: [main]
+    paths:
+      - '.paseo/factory/**'
+      - '.github/workflows/sdd-factory-image.yml'
+      - '.sdd/settings.json'
+      - 'rust-toolchain'
+      - 'rust-toolchain.toml'
+      - '**/Cargo.toml'
+      - '**/Cargo.lock'
+      - '**/package.json'
+      - '**/package-lock.json'
+      - '**/*.csproj'
+      - 'global.json'
+      - '**/tests/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  factory-image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - name: Resolve the Rust toolchain build argument
+        id: rust
+        shell: bash
+        run: |
+          if ! grep -qE '^ARG RUST_VERSION([=[:space:]]|$)' .paseo/factory/Dockerfile; then
+            exit 0
+          fi
+          if [[ -f rust-toolchain.toml ]]; then
+            version="$(sed -nE 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' rust-toolchain.toml | head -n 1)"
+          elif [[ -f rust-toolchain ]]; then
+            version="$(head -n 1 rust-toolchain | tr -d '\r')"
+          fi
+          if [[ -n "${version:-}" ]]; then
+            echo "build_args=RUST_VERSION=${version}" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build the product factory image
+        uses: docker/build-push-action@v6
+        with:
+          context: .paseo/factory
+          file: .paseo/factory/Dockerfile
+          tags: sdd-factory:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: ${{ steps.rust.outputs.build_args }}
+      - name: Make the checkout writable by the image user
+        run: chmod -R a+rwX "$GITHUB_WORKSPACE"
+      - name: Install SDD dependencies and run the acceptance check
+        shell: bash
+        run: |
+          docker run --rm \
+            --user paseo \
+            --env GIT_CONFIG_COUNT=1 \
+            --env GIT_CONFIG_KEY_0=safe.directory \
+            --env GIT_CONFIG_VALUE_0=/workspace \
+            --entrypoint /bin/sh \
+            --volume "$GITHUB_WORKSPACE:/workspace" \
+            --workdir /workspace \
+            sdd-factory:ci \
+            -euc '
+              npm ci --prefix .sdd
+              node -e "const settings = require(process.argv[1]); if (!Array.isArray(settings.test_command) || settings.test_command.length === 0) { console.error(process.argv[2]); process.exit(1); }" ./.sdd/settings.json "Configure test_command in .sdd/settings.json to prove the factory image can run acceptance tests."
+              node .sdd/sdd.ts check
+            '

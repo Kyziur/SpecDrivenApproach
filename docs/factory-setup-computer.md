@@ -42,7 +42,7 @@ In `.env` set `PASEO_BOOTSTRAP_ORGANIZATION` (any name), `PASEO_BOOTSTRAP_OWNER_
 docker compose up -d
 ```
 
-This starts PostgreSQL and the Hub and creates the Docker network `sdd-factory` that product daemons join.
+This starts PostgreSQL, the Hub and a `clock` service, and creates the Docker network `sdd-factory` that product daemons join. The `clock` service keeps the Docker VM's clock on NTP time for every container: Docker Desktop's clock drifts, most after the computer sleeps, and GitHub rejects Hub's App tokens when it runs ahead.
 
 **Success:** `http://localhost:3000/health` answers `200`; you can sign in at `http://localhost:3000` with the bootstrap e-mail and password. Change the password in the dashboard, then delete the value of `PASEO_BOOTSTRAP_OWNER_PASSWORD` from `.env`: it is read only on the first start with an empty database.
 
@@ -99,6 +99,7 @@ paseo reload
 | Symptom | Cause and fix |
 | --- | --- |
 | `http://localhost:3000` does not answer | `docker compose ps` in `<sda>/factory/hub`; `docker compose logs hub`. Another program may use port 3000. |
+| Runs fail after 0 s; the Hub log shows `daemon.dispatch failed`, and `'Expiration time' claim ('exp') is too far in the future` when GitHub's answer is visible | The Docker clock is ahead of GitHub's, and Hub signs its App token with the longest expiry GitHub accepts ([getpaseo/hub#272](https://github.com/getpaseo/hub/issues/272)). `docker compose ps` in `<sda>/factory/hub` must show `clock` as `healthy`; `docker compose logs clock` shows its NTP sources. A network that blocks NTP (UDP 123) keeps it unhealthy. |
 | Dispatcher prints `checks unknown, nothing merges` | The App lacks Checks / Commit statuses read access, or the installation has not accepted it (step 3). |
 | `MCP server "figcraft" failed to connect: … figcraft-cli: program not found` on your computer | The FigCraft folder is not on `PATH`, or OMP / the Paseo daemon started before it was added: restart them. |
 

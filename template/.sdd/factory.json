@@ -3,6 +3,8 @@
   "max_parallel": 2,
   "max_review_rounds": 3,
   "stale_hours": 6,
+  "start_minutes": 30,
+  "max_retries": 2,
   "merge": "auto",
   "plan": "off",
   "humans": []
