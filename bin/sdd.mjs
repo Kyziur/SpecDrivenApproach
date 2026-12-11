@@ -24,6 +24,7 @@ const USER_OWNED_PATHS = new Set([
   '.paseo/profiles.json',
   'paseo.json',
   '.github/pull_request_template.md',
+  '.github/workflows/sdd-factory-image.yml',
 ]);
 const USER_OWNED_PREFIXES = ['.paseo/triggers/', '.omp/agents/', 'docs/'];
 const USER_OWNED_SPECIAL = new Set(['.sdd/entry.md', '.sdd/openspec-config.yaml', '.sdd/settings.json']);

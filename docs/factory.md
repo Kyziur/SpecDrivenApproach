@@ -33,7 +33,7 @@ Depends on: #12, #14
 | --- | --- | --- |
 | `sdd:ready` | You | Start this issue when its dependencies are closed and a slot is free |
 | `sdd:in-progress` | Dispatcher | A developer run was started for the issue |
-| `sdd:factory` | Developer | Pull request made by the factory |
+| `sdd:factory` | Developer | Pull request made by the factory; a draft while its developer run is still working |
 | `sdd:approved` | Reviewer | The reviewer approved the current head commit |
 | `sdd:changes-requested` | Reviewer | The reviewer asked for changes on the current head commit |
 | `sdd:needs-human` | Any | The factory stopped; read the last comment. Remove the label to let it continue |
@@ -43,9 +43,10 @@ The reviewer starts its comment with a marker for the commit it reviewed; a deve
 ```markdown
 <!-- sdd-review sha=<full head sha> verdict=approve|changes -->
 <!-- sdd-fix for=<sha the review was about> -->
+<!-- sdd-retry -->
 ```
 
-A pull request needs a review whenever its head commit has no marker, so new commits always get a new review and labels cannot go stale unnoticed. Only markers written by the pull request's author (the App's bot, `<slug>[bot]`, a login no person can register) or by a person listed in `humans` count.
+A pull request needs a review whenever its head commit has no marker, so new commits always get a new review and labels cannot go stale unnoticed. Only markers written by the pull request's author (the App's bot, `<slug>[bot]`, a login no person can register) or by a person listed in `humans` count. The dispatcher writes `sdd-retry` when it starts a developer run again; it counts the attempts.
 
 If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` with its approval: you perform the checks and merge.
 
@@ -58,12 +59,14 @@ If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` wi
 3. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
 4. **Merge.** An `approve` marker on the head commit, all checks passed, no conflict and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`.
 5. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests the pull request gets `sdd:needs-human` instead.
-6. **Stale.** An `sdd:in-progress` issue without an open factory pull request for `stale_hours` gets `sdd:needs-human` instead of `sdd:in-progress` and frees its slot; remove `sdd:needs-human` and add `sdd:ready` to start it again.
+6. **Retry.** The developer opens a draft pull request as soon as it starts. An `sdd:in-progress` issue with no factory pull request after `start_minutes` (Hub failed the run, or it died before opening the draft), or a draft that has not changed for `stale_hours` (its run died mid-way), gets the developer started again with an `sdd-retry` comment. After `max_retries` retries since the issue was last started (or since you last removed `sdd:needs-human` from the draft), it gets `sdd:needs-human` instead (an issue also loses `sdd:in-progress` and frees its slot): read the comment, fix the cause, then add `sdd:ready` to the issue, or remove `sdd:needs-human` from the draft.
 7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
 
 8. **Plan.** When `plan: "auto"` and `test_command` is configured, count open issues labeled `sdd:ready` or `sdd:in-progress` (excluding `sdd:needs-human`). If the count is below `2 × max_parallel` and `node .sdd/factory.ts unplanned` reports work, start the planner with `slots` equal to `2 × max_parallel − queued`. Work named by any open issue's `Change:` or `Criteria:` is already planned, regardless of labels.
 
-Pull requests with `sdd:needs-human` or in draft are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a run that died without leaving its marker is retried in the next window.
+Other drafts and pull requests with `sdd:needs-human` are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a review, fix or rebase run that died without leaving its marker is retried in the next window.
+
+Every run finishes with a structured output that Hub checks against the trigger's `output.schema` (the developer's ready pull request or the comment that stops it, the reviewer's verdict comment, the planner's issues). Hub ends a run and revokes its GitHub token as soon as the agent calls `finish_execution`, so a call without that output is refused instead of ending the run early.
 
 `node .sdd/factory.ts unplanned` prints the planner's JSON work list. It reports active changes and living requirements with automated criteria not named by tests; requirements modified or removed by an active change are left to that change. MANUAL-only requirements are not included.
 
@@ -83,11 +86,12 @@ Settings live in `.sdd/factory.json`:
   "max_parallel": 2,
   "max_review_rounds": 3,
   "stale_hours": 6,
-  "merge": "auto",
-  "humans": ["your-github-login"]
+  "start_minutes": 30,
+  "max_retries": 2,
   "merge": "auto",
   "plan": "off",
   "humans": ["your-github-login"]
+}
 ```
 
 The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml`, `sdd-review.yml` and, with `plan: "auto"`, `sdd-plan.yml`; factory runs start `sdd-dispatch.yml` when they end.
@@ -99,7 +103,9 @@ The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml`, `
 | `version` | `1` | Format of the file. Leave it. |
 | `max_parallel` | `2` | Most issues of this product in progress (`sdd:in-progress`) at once. Further `sdd:ready` issues wait for a free slot. Reviews and fixes of open pull requests do not count. |
 | `max_review_rounds` | `3` | Change requests a pull request may receive. One more (the fourth by default) stops it with `sdd:needs-human` instead of another fix run. |
-| `stale_hours` | `6` | Hours an `sdd:in-progress` issue may go without an open factory pull request before the dispatcher hands it back to you (`sdd:needs-human`, slot freed). For open pull requests it is also the window after which a review, fix or rebase run that ended without a result is started again; an issue without a pull request is not retried automatically. |
+| `stale_hours` | `6` | Hours a draft factory pull request may go unchanged before its developer is started again (see `max_retries`). For open pull requests it is also the window after which a review, fix or rebase run that ended without a result is started again. |
+| `start_minutes` | `30` | Minutes an `sdd:in-progress` issue may go without a factory pull request (the developer's draft) before its developer run is started again. |
+| `max_retries` | `2` | Developer runs started again for one issue or draft before it gets `sdd:needs-human`. `0` hands it to you at once. |
 | `merge` | `"auto"` | `"auto"`: the dispatcher squash-merges a pull request whose head commit is approved, whose checks passed and which does not conflict. `"human"`: approved pull requests wait for you to merge. |
 | `humans` | `[]` | GitHub logins of the people who steer the factory: only their `@sdd` comments start a developer run, and only their review markers count besides the factory's own. Put at least your login here. |
 | `plan` | `"off"` | `"auto"` enables planning on each tick when `test_command` is configured, the ready/in-progress queue is below `2 × max_parallel`, and unplanned work exists. Missing means `"off"`. One planner starts per `main` head commit and `stale_hours` window; a failed planner can retry in the next window. |
