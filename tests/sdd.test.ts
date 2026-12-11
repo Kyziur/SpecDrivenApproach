@@ -122,6 +122,7 @@ test('install creates every managed role skill copy and user-owned templates; re
     assert.match(String(frontmatter.model), /^@[a-z]+$/, path);
   }
   const userOwned = paths.filter(path => path === '.sdd/factory.json'
+    || path === '.github/workflows/sdd-factory-image.yml'
     || path.startsWith('.paseo/triggers/') || path.startsWith('.omp/agents/') || path.startsWith('docs/'));
   assert.ok(userOwned.length > 0, 'template should include user-owned factory or documentation files');
   for (const path of userOwned) {
@@ -129,7 +130,8 @@ test('install creates every managed role skill copy and user-owned templates; re
     assert.equal(manifest.files[path], undefined, path + ' should not be managed');
   }
   assert.match(read(join(root, '.gitignore')), /^\/\.paseo\/factory\/\.env$/m);
-  for (const absent of ['.github/skills', '.github/workflows', '.sdd/trace.ts']) assert(!existsSync(join(root, absent)));
+  assert(existsSync(join(root, '.github/workflows/sdd-factory-image.yml')));
+  for (const absent of ['.github/skills', '.sdd/trace.ts']) assert(!existsSync(join(root, absent)));
   assert.equal(JSON.parse(read(join(root, '.sdd/settings.json'))).version, 4);
   assert.match(install(root), /0 files written/);
   writeFileSync(join(root, '.sdd/sdd.ts'), read(join(root, '.sdd/sdd.ts')) + '\n// local edit\n');
@@ -138,9 +140,9 @@ test('install creates every managed role skill copy and user-owned templates; re
 
 test('user-owned files survive init and update; update recreates a deleted file', () => {
   const root = scratch();
-  const rel = '.sdd/factory.json';
+  const rel = '.github/workflows/sdd-factory-image.yml';
   const source = join(TEMPLATE, rel);
-  assert.ok(existsSync(source), 'template should include .sdd/factory.json');
+  assert.ok(existsSync(source), 'template should include the factory image workflow');
   const original = read(source);
   install(root);
   const destination = join(root, rel);

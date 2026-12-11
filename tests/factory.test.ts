@@ -7,7 +7,7 @@ const BOT = 'factory-bot';
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
 const config: Config = {
-  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, merge: 'auto', humans: ['owner'], plan: 'off',
+  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, start_minutes: 30, max_retries: 2, merge: 'auto', humans: ['owner'], plan: 'off',
   triggers: { deliver: 'sdd-deliver', review: 'sdd-review' },
 };
 const now = new Date('2026-12-06T12:00:00Z');
@@ -16,7 +16,7 @@ const comment = (author: string, body: string, createdAt: string): Comment => ({
 const review = (sha: string, verdict: 'approve' | 'changes', at: string, author = BOT) =>
   comment(author, `<!-- sdd-review sha=${sha} verdict=${verdict} -->\nVerdict`, at);
 const pull = (over: Partial<Pull> = {}): Pull => ({
-  number: 10, author: BOT, headSha: HEAD, draft: false, mergeable: 'clean', labels: [LABELS.factory],
+  number: 10, author: BOT, headSha: HEAD, draft: false, updatedAt: '2026-12-06T11:00:00Z', mergeable: 'clean', labels: [LABELS.factory],
   body: 'Closes #3\nChange: raise-loan-limit', comments: [], checks: 'pass', ...over,
 });
 const issue = (number: number, labels: string[], body = '', updatedAt = '2026-12-06T11:00:00Z'): Issue => ({ number, labels, body, updatedAt });
@@ -38,8 +38,8 @@ test('ready issues start in order once their dependencies are closed, within max
       issue(6, [LABELS.ready], 'Depends on: #2'),
       issue(7, [LABELS.ready]),
       issue(8, [LABELS.ready]),
-      issue(9, [LABELS.inProgress]),
-      issue(4, [LABELS.inProgress]),
+      issue(9, [LABELS.inProgress], '', '2026-12-06T11:50:00Z'),
+      issue(4, [LABELS.inProgress], '', '2026-12-06T11:50:00Z'),
     ],
     closed: new Set([2]),
   }), { ...config, max_parallel: 3 });
@@ -109,16 +109,42 @@ test('an unanswered @sdd request from a listed person starts the developer on th
   assert.ok(plan(state({ pulls: [pull({ comments: [approved, stranger] })] }), config).some(a => a.kind === 'merge'));
 });
 
-test('a stale in-progress issue is handed back to a person and restarts from sdd:ready', () => {
-  const quiet = issue(3, [LABELS.inProgress], '', '2026-12-06T05:00:00Z');
-  const actions = plan(state({ issues: [quiet] }), config);
-  assert.ok(actions.some(a => a.kind === 'label' && a.number === 3 && a.add.includes(LABELS.human) && a.remove.includes(LABELS.inProgress)));
+test('a started issue without a pull request is retried a bounded number of times, then handed to a person', () => {
+  const retried = (at: string) => comment(BOT, '<!-- sdd-retry -->\nStarting it again.', at);
+  const started = (over: Partial<Issue> = {}): Issue => ({ ...issue(3, [LABELS.inProgress], '', '2026-12-06T11:20:00Z'), resetAt: '2026-12-06T11:00:00Z', comments: [], ...over });
+  // Still within start_minutes: the run may be opening its draft.
+  assert.deepEqual(plan(state({ issues: [started({ updatedAt: '2026-12-06T11:45:00Z' })] }), config), []);
+  // Hub failed the run or it died: start it again and count the attempt in a comment.
+  const first = plan(state({ issues: [started()] }), config);
+  assert.deepEqual(runs(first), ['sdd-deliver {"issue":3,"pr":0}']);
+  assert.ok(first.some(a => a.kind === 'comment' && a.number === 3 && a.body.startsWith('<!-- sdd-retry -->')));
+  const second = plan(state({ issues: [started({ comments: [retried('2026-12-06T11:20:00Z')] })] }), config);
+  assert.deepEqual(runs(second), ['sdd-deliver {"issue":3,"pr":0}']);
+  assert.notEqual(first[0].kind === 'run' && first[0].key, second[0].kind === 'run' && second[0].key);
+  // Out of retries: hand the issue back so `sdd:ready` restarts it.
+  const spent = plan(state({ issues: [started({ comments: [retried('2026-12-06T11:10:00Z'), retried('2026-12-06T11:20:00Z')] })] }), config);
+  assert.deepEqual(runs(spent), []);
+  assert.ok(spent.some(a => a.kind === 'label' && a.number === 3 && a.add.includes(LABELS.human) && a.remove.includes(LABELS.inProgress)));
+  // Restarted by a person later: retries before that no longer count, and the run gets a new delivery key.
+  const restarted = plan(state({ issues: [started({ resetAt: '2026-12-06T11:15:00Z', comments: [retried('2026-12-06T11:10:00Z'), retried('2026-12-06T11:20:00Z')] })] }), config);
+  assert.deepEqual(runs(restarted), ['sdd-deliver {"issue":3,"pr":0}']);
+  // An issue with a pull request is driven by the pull request, however quiet.
+  const quiet = started({ updatedAt: '2026-12-06T05:00:00Z' });
   assert.deepEqual(plan(state({ issues: [quiet], pulls: [pull({ comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z')], checks: 'pending' })] }), config), []);
-  // The person removes sdd:needs-human and adds sdd:ready: the next tick starts it.
-  assert.deepEqual(runs(plan(state({ issues: [issue(3, [LABELS.ready])] }), config)), ['sdd-deliver {"issue":3,"pr":0}']);
-  // Issues stopped before this rule kept sdd:in-progress; they hold no slot.
+  // Issues stopped for a person keep no slot, even with sdd:in-progress left over.
   const stuck = issue(4, [LABELS.inProgress, LABELS.human]);
   assert.deepEqual(runs(plan(state({ issues: [stuck, issue(5, [LABELS.ready])] }), { ...config, max_parallel: 1 })), ['sdd-deliver {"issue":5,"pr":0}']);
+});
+
+test('a draft is work in progress: skipped while it moves, its developer restarted when it stalls', () => {
+  const draft = (over: Partial<Pull> = {}) => pull({ draft: true, ...over });
+  assert.deepEqual(plan(state({ pulls: [draft()] }), config), []);
+  const stalled = plan(state({ pulls: [draft({ updatedAt: '2026-12-06T05:00:00Z' })] }), config);
+  assert.deepEqual(runs(stalled), ['sdd-deliver {"issue":3,"pr":10}']);
+  const retried = (at: string) => comment(BOT, '<!-- sdd-retry -->', at);
+  const spent = plan(state({ pulls: [draft({ updatedAt: '2026-12-06T05:00:00Z', comments: [retried('2026-12-05T20:00:00Z'), retried('2026-12-06T05:00:00Z')] })] }), config);
+  assert.deepEqual(runs(spent), []);
+  assert.ok(spent.some(a => a.kind === 'label' && a.target === 'pr' && a.number === 10 && a.add.includes(LABELS.human)));
 });
 
 test('check rollups map to one state', () => {

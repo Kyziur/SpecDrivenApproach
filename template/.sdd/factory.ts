@@ -14,6 +14,10 @@ export type Config = {
   max_parallel: number;
   max_review_rounds: number;
   stale_hours: number;
+  /** Minutes a started issue may go without a factory pull request before its developer run is started again. */
+  start_minutes: number;
+  /** Developer runs started again for one issue or draft before it is handed to a person. */
+  max_retries: number;
   merge: 'auto' | 'human';
   humans: string[];
   /** `auto`: the dispatcher starts the planner when main owes work and the queue is short. */
@@ -23,15 +27,21 @@ export type Config = {
 export type Comment = { id: string; author: string; body: string; createdAt: string };
 export type Checks = 'pass' | 'fail' | 'pending' | 'none';
 export type Pull = {
-  number: number; author: string; headSha: string; draft: boolean;
+  number: number; author: string; headSha: string; draft: boolean; updatedAt: string;
   /**
    * GitHub's merge state against the base branch: `behind` only when branch protection requires up-to-date
    * branches; `unknown` while GitHub is still computing it.
    */
   mergeable: 'clean' | 'conflict' | 'behind' | 'unknown';
   labels: string[]; body: string; comments: Comment[]; checks: Checks;
+  /** Drafts only: when a person last removed `sdd:needs-human`; retries before it no longer count. */
+  resetAt?: string;
 };
-export type Issue = { number: number; labels: string[]; body: string; updatedAt: string };
+export type Issue = {
+  number: number; labels: string[]; body: string; updatedAt: string;
+  /** Started issues without a pull request only: their comments, and when `sdd:in-progress` was last added. */
+  comments?: Comment[]; resetAt?: string;
+};
 /** Output of `sdd gaps` on main: active changes, and requirements whose automated criteria no test names yet. */
 export type Work = {
   testsConfigured: boolean;
@@ -61,6 +71,7 @@ const LABEL_INFO: Record<string, [string, string]> = {
 
 const REVIEW = /<!--\s*sdd-review\s+sha=([0-9a-f]{40})\s+verdict=(approve|changes)\s*-->/;
 const FIXED = /<!--\s*sdd-fix\s+for=([0-9a-f]{40})\s*-->/;
+const RETRY = /<!--\s*sdd-retry\s*-->/;
 
 export function readConfig(root: string): Config {
   const path = join(root, '.sdd/factory.json');
@@ -75,11 +86,15 @@ export function readConfig(root: string): Config {
   if (!Array.isArray(data.humans) || data.humans.some(h => typeof h !== 'string')) throw new Error('humans must be GitHub logins');
   const planning = data.plan ?? 'off';
   if (planning !== 'off' && planning !== 'auto') throw new Error('plan must be "off" or "auto"');
+  const retries = data.max_retries ?? 2;
+  if (!Number.isInteger(retries) || retries < 0) throw new Error('max_retries must be a non-negative integer');
   return {
     version: 1, merge: data.merge, humans: data.humans, plan: planning,
     max_parallel: positive(data.max_parallel, 'max_parallel'),
     max_review_rounds: positive(data.max_review_rounds, 'max_review_rounds'),
     stale_hours: positive(data.stale_hours, 'stale_hours'),
+    start_minutes: positive(data.start_minutes ?? 30, 'start_minutes'),
+    max_retries: retries,
     triggers: {
       deliver: triggerFile(root, 'sdd-deliver').name, review: triggerFile(root, 'sdd-review').name,
       ...(planning === 'auto' ? { plan: triggerFile(root, 'sdd-plan').name } : {}),
@@ -158,12 +173,43 @@ export function plan(state: State, config: Config): Action[] {
   const window = Math.floor(state.now.getTime() / (config.stale_hours * 3_600_000));
   const key = (...parts: (string | number)[]) => [...parts, window].join('-');
   const short = (sha: string) => sha.slice(0, 12);
+  /**
+   * Start the developer again on work whose run left nothing behind (Hub failed it, or it died), at most
+   * `max_retries` times since the person last (re)started it; then hand it to a person. The `sdd-retry` comment
+   * counts the attempts and, by updating the item, restarts its idle clock.
+   */
+  const retry = (target: 'issue' | 'pr', number: number, inputs: { issue: number; pr: number },
+    comments: Comment[], resetAt: string | undefined, why: string) => {
+    const done = comments.filter(c => RETRY.test(c.body) && (!resetAt || c.createdAt > resetAt)).length;
+    if (done < config.max_retries) {
+      actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs,
+        key: ['retry', target, number, resetAt ? Date.parse(resetAt) : 0, done + 1].join('-'),
+        reason: `#${number}: ${why}, retry ${done + 1} of ${config.max_retries}` });
+      actions.push({ kind: 'comment', target, number,
+        body: `<!-- sdd-retry -->\nThe developer run ${why}. Starting it again (retry ${done + 1} of ${config.max_retries}).` });
+      return;
+    }
+    actions.push({ kind: 'label', target, number, add: [LABELS.human], remove: target === 'issue' ? [LABELS.inProgress] : [],
+      reason: `#${number}: ${why} after ${done} retries` });
+    actions.push({ kind: 'comment', target, number,
+      body: `The developer run ${why}, also after ${done} retries. Check the runs in Hub, fix the cause, then remove \`sdd:needs-human\``
+        + (target === 'issue' ? ' and add `sdd:ready` to start it again.' : ' to let the factory continue.') });
+  };
 
   for (const pull of state.pulls) {
-    if (pull.draft || pull.labels.includes(LABELS.human)) continue;
+    if (pull.labels.includes(LABELS.human)) continue;
+    const issue = closedIssue(pull.body) ?? 0;
+    if (pull.draft) {
+      // The developer opens a draft when it starts and marks it ready when done: a draft that has not moved for
+      // stale_hours lost its run.
+      const idle = (state.now.getTime() - Date.parse(pull.updatedAt)) / 3_600_000;
+      if (idle >= config.stale_hours) {
+        retry('pr', pull.number, { issue, pr: pull.number }, pull.comments, pull.resetAt, `made no progress for ${Math.floor(idle)} h`);
+      }
+      continue;
+    }
     const all = markers(pull, config);
     const head = all.filter(m => m.sha === pull.headSha).at(-1);
-    const issue = closedIssue(pull.body) ?? 0;
     const pending = pull.comments.filter(c => config.humans.includes(c.author) && /@sdd\b/i.test(c.body)
       && !pull.comments.some(r => r.author === pull.author && r.createdAt > c.createdAt));
 
@@ -222,13 +268,12 @@ export function plan(state: State, config: Config): Action[] {
   // An issue stopped for a person no longer holds a slot.
   const busy = state.issues.filter(i => i.labels.includes(LABELS.inProgress) && !i.labels.includes(LABELS.human));
   for (const issue of busy) {
+    // The developer opens a draft pull request right after it starts; none after start_minutes means the run
+    // never started or died.
     const idle = (state.now.getTime() - Date.parse(issue.updatedAt)) / 3_600_000;
-    if (!linked.has(issue.number) && idle >= config.stale_hours) {
-      // No pull request means no run is left to retry: hand the issue back so `sdd:ready` restarts it.
-      actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.human], remove: [LABELS.inProgress],
-        reason: `#${issue.number}: no pull request after ${Math.floor(idle)} h` });
-      actions.push({ kind: 'comment', target: 'issue', number: issue.number,
-        body: `No factory pull request for ${Math.floor(idle)} hours. Check the run in Hub, then remove \`sdd:needs-human\` and add \`sdd:ready\` to start it again.` });
+    if (!linked.has(issue.number) && idle * 60 >= config.start_minutes) {
+      retry('issue', issue.number, { issue: issue.number, pr: 0 }, issue.comments ?? [], issue.resetAt,
+        `opened no pull request within ${Math.floor(idle * 60)} min`);
     }
   }
 
@@ -275,6 +320,7 @@ function errorText(error: unknown): string {
 }
 
 type RestComment = { node_id: string; user: { login: string } | null; body: string | null; created_at: string };
+type RestEvent = { event?: string; label?: { name: string }; created_at?: string };
 type GhCheck = { status?: string; conclusion?: string; state?: string };
 
 export function checksOf(rollup: GhCheck[]): Checks {
@@ -294,16 +340,21 @@ export function gather(cwd: string, now = new Date(), work = false): State {
   const list = JSON.parse(gh(cwd, 'issue', 'list', '--state', 'open', '--limit', '1000',
     '--json', 'number,labels,body,updatedAt')) as { number: number; labels: { name: string }[]; body: string; updatedAt: string }[];
   const issues = new Map<number, Issue>(list.map(i => [i.number, { number: i.number, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt }]));
+  // Comments come from the REST API, which names an App's bot `<slug>[bot]`: no person can take that login,
+  // so a review marker cannot be forged by a user who registers the App's slug as a username.
+  const comments = (n: number): Comment[] => (JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/issues/${n}/comments`, '--paginate', '--slurp')) as RestComment[][])
+    .flat().map(c => ({ id: c.node_id, author: c.user?.login ?? '', body: c.body ?? '', createdAt: c.created_at }));
+  /** When `label` was last added (`labeled`) or removed (`unlabeled`) on the issue or pull request. */
+  const lastLabelEvent = (n: number, event: 'labeled' | 'unlabeled', label: string) =>
+    (JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/issues/${n}/timeline`, '--paginate', '--slurp')) as RestEvent[][])
+      .flat().filter(e => e.event === event && e.label?.name === label).at(-1)?.created_at;
   const raw = JSON.parse(gh(cwd, 'pr', 'list', '--state', 'open', '--label', LABELS.factory, '--limit', '100',
-    '--json', 'number,author,headRefOid,isDraft,mergeable,mergeStateStatus,labels,body')) as {
+    '--json', 'number,author,headRefOid,isDraft,mergeable,mergeStateStatus,labels,body,updatedAt')) as {
     number: number; author: { login: string; is_bot?: boolean }; headRefOid: string; isDraft: boolean;
     mergeable: string; mergeStateStatus: string;
-    labels: { name: string }[]; body: string;
+    labels: { name: string }[]; body: string; updatedAt: string;
   }[];
   const pulls: Pull[] = raw.map(p => {
-    // Comments come from the REST API, which names an App's bot `<slug>[bot]`: no person can take that login,
-    // so a review marker cannot be forged by a user who registers the App's slug as a username.
-    const pages = JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/issues/${p.number}/comments`, '--paginate', '--slurp')) as RestComment[][];
     // REST needs only checks: read and statuses: read; `gh pr view --json statusCheckRollup` asks for more.
     let checks: Checks = 'pending';
     try {
@@ -323,14 +374,22 @@ export function gather(cwd: string, now = new Date(), work = false): State {
       console.error(`#${p.number}: checks unknown, nothing merges. Grant the GitHub App read access to Checks and Commit statuses, and request checks: read, statuses: read in the sdd-dispatch trigger.`);
     }
     return {
-      number: p.number, headSha: p.headRefOid, draft: p.isDraft,
+      number: p.number, headSha: p.headRefOid, draft: p.isDraft, updatedAt: p.updatedAt,
       mergeable: p.mergeable === 'CONFLICTING' || p.mergeStateStatus === 'DIRTY' ? 'conflict'
         : p.mergeStateStatus === 'BEHIND' ? 'behind' : p.mergeable === 'MERGEABLE' ? 'clean' : 'unknown',
       author: p.author.is_bot ? p.author.login.replace(/^app\//, '') + '[bot]' : p.author.login,
-      labels: p.labels.map(l => l.name), body: p.body, checks,
-      comments: pages.flat().map(c => ({ id: c.node_id, author: c.user?.login ?? '', body: c.body ?? '', createdAt: c.created_at })),
+      labels: p.labels.map(l => l.name), body: p.body, checks, comments: comments(p.number),
+      ...(p.isDraft ? { resetAt: lastLabelEvent(p.number, 'unlabeled', LABELS.human) } : {}),
     };
   });
+  // Started issues without a pull request: the dispatcher retries their run, counting its own comments since
+  // the issue was last started.
+  const linked = new Set(pulls.map(p => closedIssue(p.body)));
+  for (const issue of issues.values()) {
+    if (!issue.labels.includes(LABELS.inProgress) || issue.labels.includes(LABELS.human) || linked.has(issue.number)) continue;
+    issue.comments = comments(issue.number);
+    issue.resetAt = lastLabelEvent(issue.number, 'labeled', LABELS.inProgress);
+  }
   const closed = new Set<number>();
   const ready = [...issues.values()].filter(i => i.labels.includes(LABELS.ready));
   for (const n of new Set(ready.flatMap(i => dependencies(i.body)))) {
@@ -404,7 +463,7 @@ export function tick(root: string, here = false) {
 
 const USAGE = `factory COMMAND (run from the product root)
 
-  dispatch [--dry-run]   one dispatcher tick: merge, review, fix, start, stale, plan (docs/factory.md)
+  dispatch [--dry-run]   one dispatcher tick: merge, review, fix, retry, start, plan (docs/factory.md)
   tick [--here]          start the product's dispatcher trigger in Hub now: on the computer running the factory
                          daemon, or --here inside its container (factory runs do this when they end)
   status                 work items and factory pull requests as JSON
