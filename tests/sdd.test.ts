@@ -645,6 +645,59 @@ The system SHALL retain another rule.
   assert.deepEqual(result.modified, [{ id: 'LOAN-AC-010', at: 'openspec/changes/complete-change/specs/loan-policy/spec.md' }]);
 });
 
+test('spec-diff classifies rule statements, changed criteria and new requirements as rule', () => {
+  const f = fixture();
+  f.command('checkout', '-q', 'main');
+  const delta = `## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-FR-010] Additional rule
+The system SHALL retain another rule.
+
+#### Scenario: [LOAN-AC-010] First criterion
+- **WHEN** the first case occurs
+- **THEN** it is retained
+`;
+  const path = writeSpecDelta(f.root, 'rule-change', delta);
+  f.commit('base active delta');
+
+  writeFileSync(path, delta.replace('retain another rule', 'retain another rule for members only'));
+  const statement = specDiff(f.root);
+  assert.equal(statement.class, 'rule');
+  assert.deepEqual(statement.reasons, ['LOAN-FR-010 changes the statement of a requirement']);
+
+  writeFileSync(path, delta.replace('- **THEN** it is retained', '- **THEN** it is discarded'));
+  const criterion = specDiff(f.root);
+  assert.equal(criterion.class, 'rule');
+  assert.deepEqual(criterion.reasons, ['LOAN-AC-010 changes or removes lines of an existing criterion']);
+
+  writeFileSync(path, delta + `
+### Requirement: [LOAN-FR-011] New rule
+The system SHALL keep a new rule.
+
+#### Scenario: [LOAN-AC-011] New criterion
+- **WHEN** the new case occurs
+- **THEN** it is kept
+`);
+  const requirement = specDiff(f.root);
+  assert.equal(requirement.class, 'rule');
+  assert.deepEqual(requirement.reasons, ['LOAN-FR-011 adds a requirement']);
+
+  // A living requirement copied unchanged into a MODIFIED delta, with one criterion added: completion.
+  writeFileSync(path, delta);
+  writeSpecDelta(f.root, 'complete-living', `## MODIFIED REQUIREMENTS
+
+${read(f.spec).slice(read(f.spec).indexOf('### Requirement: [LOAN-BR-001]')).trimEnd()}
+
+#### Scenario: [LOAN-AC-012] Member with no loans
+- **WHEN** a member with no active loans requests a loan
+- **THEN** the request is accepted
+`);
+  const living = specDiff(f.root);
+  assert.equal(living.class, 'completion', JSON.stringify(living));
+  assert.deepEqual(living.added.map(item => item.id), ['LOAN-AC-012']);
+  assert.deepEqual(living.modified, []);
+});
+
 test('spec-diff reports rule reasons for removed scenarios, living specs, and vision outside the capability map', () => {
   const f = fixture();
   f.command('checkout', '-q', 'main');

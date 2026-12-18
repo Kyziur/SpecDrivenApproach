@@ -154,6 +154,14 @@ function outsideCapabilityMap(source: string): string {
   return normalizedText([...lines.slice(0, start.index), ...lines.slice(end)].join('\n'));
 }
 
+/** Every line of the old text is still there, in order: the edit only added lines (an example row, a clause). */
+function onlyAdds(oldText: string, newText: string): boolean {
+  const old = oldText.split('\n');
+  let next = 0;
+  for (const line of newText.split('\n')) if (next < old.length && line === old[next]) next++;
+  return next === old.length;
+}
+
 function asRemoved(removed: Map<string, string>, id: string, path: string) {
   if (!removed.has(id)) removed.set(id, path);
 }
@@ -208,6 +216,13 @@ export function specDiff(root: string, ref?: string) {
   const added: Located[] = [];
   const modified: Located[] = [];
   const removed = new Map<string, string>();
+  // The mechanical lower bound of the decision class: a requirement's statement is its rule, and so is the
+  // WHEN/THEN of an existing criterion. Only new criteria and purely additive edits to criteria are completion.
+  const edited = (id: string, old: Block, current: Block) => {
+    if (old.kind === 'requirement') reasons.add(`${id} changes the statement of a requirement`);
+    else if (!onlyAdds(old.text, current.text)) reasons.add(`${id} changes or removes lines of an existing criterion`);
+    modified.push({ id, at: current.path });
+  };
 
   for (const [id, blocks] of newById) {
     const oldBlocks = oldById.get(id) ?? [];
@@ -266,7 +281,7 @@ export function specDiff(root: string, ref?: string) {
           if (fromChange === toChange) reasons.add(`${id} moved between delta files within the same active change`);
           else if (fromChange && toChange) moved.push({ id, from: old.path, to: current.path });
         }
-        if (old.text !== current.text) modified.push({ id, at: current.path });
+        if (old.text !== current.text) edited(id, old, current);
       }
     }
   }
@@ -287,10 +302,14 @@ export function specDiff(root: string, ref?: string) {
     const oldBlocks = oldById.get(id) ?? [];
     const old = oldBlocks.find(block => block.operation !== 'living') ?? oldBlocks.find(block => block.operation === 'living');
     if (!old) {
-      if (current.operation === 'ADDED') added.push({ id, at: current.path });
-      else reasons.add(`${id} is present in an active delta without a base specification`);
+      if (current.operation !== 'ADDED' && current.kind === 'requirement') {
+        reasons.add(`${id} is present in an active delta without a base specification`);
+        continue;
+      }
+      if (current.kind === 'requirement') reasons.add(`${id} adds a requirement`);
+      added.push({ id, at: current.path });
     } else if (old.operation === 'living' && old.text !== current.text) {
-      modified.push({ id, at: current.path });
+      edited(id, old, current);
     }
   }
 
