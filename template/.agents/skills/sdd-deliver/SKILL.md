@@ -20,7 +20,9 @@ You run unattended in a fresh worktree of the product, branched from `origin/mai
    - **Change:** acceptance tests named with the AC IDs first, then code. `node .sdd/sdd.ts check CHANGE` until it passes; tick `tasks.md`; `node .sdd/sdd.ts finish CHANGE`.
    - **Criteria:** an acceptance test for every listed criterion first (black-box, through the public interface, ID written literally), then code. `node .sdd/sdd.ts check --require <the IDs>` until it passes. Do not touch `openspec/`: these rules are already decided.
    - **Bug:** an acceptance test of the violated criterion fails first, then passes. `node .sdd/sdd.ts check` passes (with `--require <IDs>` when the issue lists them).
-   - **Behavior the specification does not define** (what ends a rule, an edge case between two rules): never invent a business rule. Choose the simplest behavior consistent with the specified rules, keep it easy to change, and list it under Reviewer notes as a spec gap. If the criteria themselves cannot be tested without the decision, **Stop**.
+   - **Behavior the specification does not define** (what ends a rule, an edge case between two rules): never invent a business rule. Choose the simplest behavior consistent with the specified rules, keep it easy to change, and list it under Reviewer notes as a spec gap with its class (**Who decides** in the sdd skill) and the source the answer follows from. If the criteria themselves cannot be tested without a **rule** decision, **Stop**. When the answer is structure or completion (it follows from the vision, the design source, an ADR or another rule), apply it in the code, keep going, and note the source.
+   - **Test data you lack** (a valid video, a damaged file, a large library): generate it with the tools in the image (encoders, image libraries, a script) or build it in the test; commit small fixtures. A missing tool to generate it is an environment stop, not a reason to weaken the test.
+   - **Proof this environment cannot run** (another platform, physical devices, a native display): automate what can run here (cross-target build or type check, simulated device, headless driver), and list the rest under MANUAL checks in the pull request body. It is not a stop.
 6. Run the other checks the repository defines (build, typecheck, lint, unit tests). Fix what you broke.
 7. Read your own diff (`git diff origin/main...`): remove debug code, unrelated edits and generated files.
 8. Commit with a conventional message, `git push`.
@@ -39,11 +41,17 @@ If you pushed no commit, the dispatcher sends the same commit back to the review
 
 ## Stop
 
-When the work cannot be finished correctly (unclear or conflicting business rule, a failing check that only a weaker test would pass, missing access, broken environment):
+Stop only for one of these, never for work that is merely unfinished:
+
+- **Rule:** the business rule is unclear or conflicting and the criteria cannot be tested without a product decision (a structure or completion gap is not a stop, see step 5), or a review finding disputes a business rule.
+- **Proof:** a check passes only with a weaker test.
+- **Environment:** a tool, toolchain, fixture generator, service or access the work needs is missing from the factory image or the run. Name exactly what is missing (package, version, target, permission) and where it belongs (`.paseo/factory/Dockerfile`, the GitHub App).
+
+Open review findings you can still fix are not a stop: fix them all in this run. If time runs short, push what is done and answer the review with what remains; the next review round continues it, and `max_review_rounds` decides when a person must step in. Things only a person can verify go under MANUAL checks.
 
 1. Push only commits that do not pretend the work is done.
-2. Comment on the issue (and the pull request, if any): what blocks, what you tried, which decision is needed.
-3. Add the label `sdd:needs-human` to the issue (and the pull request).
+2. Comment on the issue (and the pull request, if any): which kind of stop, what blocks, what you tried, the decision or the exact fix needed.
+3. Add the label `sdd:needs-human` to the issue (and the pull request); for an environment stop also `sdd:env`, so the work continues by itself once the factory image is rebuilt.
 4. Finish the run with outcome `blocked` and the comment's URL (no tick: the work waits for a person).
 
 ## Rules

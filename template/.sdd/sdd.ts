@@ -8,6 +8,7 @@ import {
   validateNative,
 } from './core.ts';
 import { check, headingIds, lookup, references, requirementId, search, visibleLines } from './requirements.ts';
+import { activeCriteriaCount, livingIds, specDiff } from './specdiff.ts';
 import { nextId, touchedByDelta } from './history.ts';
 import { bounded, checkCommand, ci, examplesCommand, finish, gaps, newChange, rebase, status } from './lifecycle.ts';
 
@@ -71,17 +72,37 @@ export function show(root: string, target: string) {
   };
 }
 
+export function ids(root: string) {
+  return livingIds(root);
+}
+
 export function validate(root: string) {
   projectConfig(root);
   const catalog = catalogOf(root);
   validateNative(root, catalog, live(root).keys());
   const entries = [...catalog.values()];
+  const factoryPath = join(root, '.sdd/factory.json');
+  let threshold = 10;
+  if (file(factoryPath)) {
+    const configured = JSON.parse(read(factoryPath)).max_slice_criteria;
+    if (configured !== undefined) {
+      check(Number.isInteger(configured) && configured > 0, '.sdd/factory.json max_slice_criteria must be a positive integer');
+      threshold = configured;
+    }
+  }
+  const warnings = changes(root).flatMap(path => {
+    const id = nameOf(path);
+    const count = activeCriteriaCount(root, id);
+    return count > threshold
+      ? [`${id}: ${count} acceptance criteria, more than ${threshold} for one work item; split it along the capability map`]
+      : [];
+  });
   return {
     valid: true, capabilities: live(root).size,
     requirements: entries.filter(e => e.kind !== 'AC').length,
     acceptanceCriteria: entries.filter(e => e.kind === 'AC').length,
     manual: entries.filter(e => e.manual).length,
-    activeChanges: changes(root).map(nameOf),
+    activeChanges: changes(root).map(nameOf), warnings,
   };
 }
 
@@ -91,6 +112,8 @@ Understand the business
   status                     what is in progress and what to do next
   find QUERY                 capabilities and requirements matching words
   show ID|CAPABILITY|CHANGE  one requirement, a capability outline or a change
+  ids                        list living requirement and acceptance-criterion IDs
+  spec-diff [--base REF]     classify specification changes from the base to the working tree
 
 Change code only (refactor, fix, rewrite)
   check [--all]              run acceptance tests; list business criteria that fail
@@ -151,6 +174,14 @@ export function main(argv = process.argv.slice(2)) {
       case 'status': out = status(root); break;
       case 'find': out = find(root, rest.join(' '), limit); break;
       case 'show': out = show(root, one()); break;
+      case 'ids':
+        check(rest.length === 0, 'Usage: sdd ids');
+        out = ids(root);
+        break;
+      case 'spec-diff':
+        check(rest.length === 0, 'Usage: sdd spec-diff [--base REF]');
+        out = specDiff(root, values.base);
+        break;
       case 'new': out = newChange(root, one(), values.base); break;
       case 'check': {
         check(rest.length <= 1, 'Usage: sdd check [CHANGE] [--all] [--require ID,...]');

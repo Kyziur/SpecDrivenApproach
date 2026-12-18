@@ -1,26 +1,37 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
-  buildSddUpdateBody, changeOf, checksOf, closedIssue, costReport, criteriaOf, dependencies, imageState,
-  LABELS, plan, roleForFolder, sddUpdateDecision, watchFingerprint, upgradeDecision,
+  blockedOf, buildSddUpdateBody, changeOf, checksOf, closedIssue, costReport, criteriaOf, dependencies,
+  imageState, LABELS, plan, planSlots, readConfig, roleForFolder, sddUpdateDecision, unplanned, watchFingerprint, upgradeDecision,
 } from '../template/.sdd/factory.ts';
 import type { Action, Comment, Config, Issue, Pull, State, WatchSnapshot, Work } from '../template/.sdd/factory.ts';
 
 const BOT = 'factory-bot';
 const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
+const IMAGE_NOTICE_BODY = 'Run `node .sdd/factory.ts upgrade` on the host to rebuild the factory daemon image.';
 const config: Config = {
-  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, start_minutes: 30, max_retries: 2, merge: 'auto', humans: ['owner'], plan: 'off',
-  triggers: { deliver: 'sdd-deliver', review: 'sdd-review' },
+  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, start_minutes: 30, max_retries: 2,
+  merge: 'auto', humans: ['owner'], plan: 'off', autonomy: { structure: 'auto', completion: 'auto' }, max_slice_criteria: 10,
+  triggers: { deliver: 'sdd-deliver', review: 'sdd-review', plan: 'sdd-plan' },
 };
 const now = new Date('2026-12-06T12:00:00Z');
 let ids = 0;
 const comment = (author: string, body: string, createdAt: string): Comment => ({ id: 'c' + ++ids, author, body, createdAt });
-const review = (sha: string, verdict: 'approve' | 'changes', at: string, author = BOT) =>
-  comment(author, `<!-- sdd-review sha=${sha} verdict=${verdict} -->\nVerdict`, at);
+const review = (
+  sha: string, verdict: 'approve' | 'changes', at: string, author = BOT,
+  decisionClass?: 'structure' | 'completion' | 'rule',
+) => comment(author,
+  `<!-- sdd-review sha=${sha} verdict=${verdict}${decisionClass ? ` class=${decisionClass}` : ''} -->\nVerdict`, at);
 const pull = (over: Partial<Pull> = {}): Pull => ({
   number: 10, author: BOT, headSha: HEAD, draft: false, updatedAt: '2026-12-06T11:00:00Z', mergeable: 'clean', labels: [LABELS.factory],
   body: 'Closes #3\nChange: raise-loan-limit', comments: [], checks: 'pass', ...over,
+});
+const specPull = (over: Partial<Pull> = {}): Pull => pull({
+  labels: [LABELS.factory, LABELS.spec], body: 'Closes #3\nSpec change: structure', ...over,
 });
 const issue = (number: number, labels: string[], body = '', updatedAt = '2026-12-06T11:00:00Z', title = ''): Issue =>
   ({ number, title, labels, body, updatedAt });
@@ -200,6 +211,209 @@ test('the planner starts when main owes work no open issue names, keeping about 
   assert.deepEqual(planner(plan(state({ issues, work, head }), config)), [], 'planning is off');
 });
 
+test('approved structure spec changes merge autonomously only when configured', () => {
+  const approved = specPull({ comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z', BOT, 'structure')] });
+  const automatic = plan(state({ pulls: [approved] }), config);
+  assert.ok(automatic.some(action => action.kind === 'merge' && action.pr === 10));
+
+  const humanConfig = { ...config, autonomy: { structure: 'human' as const, completion: 'auto' as const } };
+  const reviewedForPerson = plan(state({ pulls: [approved] }), humanConfig);
+  assert.ok(!reviewedForPerson.some(action => action.kind === 'merge'));
+  assert.ok(reviewedForPerson.some(action => action.kind === 'label'
+    && action.target === 'pr' && action.add.includes(LABELS.human)));
+  assert.ok(reviewedForPerson.some(action => action.kind === 'comment'
+    && action.target === 'pr' && action.body.includes('`autonomy.structure` is "human"')));
+});
+
+test('rule-class spec changes need human acceptance on the pull or its closed issue', () => {
+  const marker = review(HEAD, 'approve', '2026-12-06T11:00:00Z', BOT, 'rule');
+  const waiting = plan(state({ pulls: [specPull({ comments: [marker] })] }), config);
+  assert.ok(!waiting.some(action => action.kind === 'merge'));
+  assert.ok(waiting.some(action => action.kind === 'label' && action.add.includes(LABELS.human)));
+
+  const acceptedPull = specPull({
+    labels: [LABELS.factory, LABELS.spec, LABELS.human],
+    comments: [marker, comment('owner', '@sdd accept', '2026-12-06T11:30:00Z')],
+  });
+  const acceptedPullActions = plan(state({ pulls: [acceptedPull] }), config);
+  assert.ok(acceptedPullActions.some(action => action.kind === 'merge'));
+  assert.ok(acceptedPullActions.some(action => action.kind === 'label'
+    && action.target === 'pr' && action.remove.includes(LABELS.human)));
+
+  const acceptedIssue = specPull({
+    labels: [LABELS.factory, LABELS.spec, LABELS.human],
+    comments: [marker], issueComments: [comment('owner', '@sdd accept', '2026-12-06T11:30:00Z')],
+  });
+  const acceptedIssueActions = plan(state({ pulls: [acceptedIssue] }), config);
+  assert.ok(acceptedIssueActions.some(action => action.kind === 'merge'));
+  assert.ok(acceptedIssueActions.some(action => action.kind === 'label'
+    && action.target === 'pr' && action.remove.includes(LABELS.human)));
+
+  // Path-filtered CI may start no check for a specification pull request; a code pull request still waits.
+  const noChecks = specPull({ checks: 'none', comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z', BOT, 'structure')] });
+  assert.ok(plan(state({ pulls: [noChecks] }), config).some(action => action.kind === 'merge'));
+  const codeNoChecks = pull({ checks: 'none', comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z')] });
+  assert.ok(!plan(state({ pulls: [codeNoChecks] }), config).some(action => action.kind === 'merge'));
+
+  // GitHub logins are case-insensitive.
+  const otherCase = specPull({ comments: [marker, comment('Owner', '@sdd accept', '2026-12-06T11:30:00Z')] });
+  assert.ok(plan(state({ pulls: [otherCase] }), config).some(action => action.kind === 'merge'));
+
+  // New instructions after an acceptance withdraw it: the rewritten draft waits for a new acceptance.
+  const reworked = specPull({
+    comments: [review(HEAD, 'approve', '2026-12-06T11:45:00Z', BOT, 'rule')],
+    issueComments: [comment('owner', '@sdd accept', '2026-12-06T11:00:00Z'),
+      comment('owner', '@sdd keep the limit at five', '2026-12-06T11:10:00Z')],
+  });
+  assert.ok(!plan(state({ pulls: [reworked] }), config).some(action => action.kind === 'merge'));
+});
+
+test('spec PR fixes and rebases use the plan trigger with zero planning slots', () => {
+  const requested = specPull({
+    comments: [review(HEAD, 'changes', '2026-12-06T11:00:00Z', BOT, 'structure')],
+  });
+  assert.deepEqual(runs(plan(state({ pulls: [requested] }), config)),
+    ['sdd-plan {"slots":0,"issue":3,"pr":10}']);
+
+  const noPlanner = { ...config, triggers: { deliver: 'sdd-deliver', review: 'sdd-review' } };
+  assert.deepEqual(runs(plan(state({ pulls: [requested] }), noPlanner)), []);
+  const stalled = specPull({ draft: true, updatedAt: '2026-12-06T05:00:00Z' });
+  assert.deepEqual(runs(plan(state({ pulls: [stalled] }), config)), ['sdd-plan {"slots":0,"issue":3,"pr":10}']);
+
+  const conflicted = specPull({ mergeable: 'conflict' });
+  assert.deepEqual(runs(plan(state({ pulls: [conflicted] }), config)), ['sdd-plan {"slots":0,"issue":3,"pr":10}']);
+
+  const requestedByHuman = specPull({
+    labels: [LABELS.factory, LABELS.spec, LABELS.human],
+    comments: [comment('owner', '@sdd please update this proposal', '2026-12-06T11:00:00Z')],
+  });
+  const humanRequestActions = plan(state({ pulls: [requestedByHuman] }), config);
+  assert.deepEqual(runs(humanRequestActions), ['sdd-plan {"slots":0,"issue":3,"pr":10}']);
+  assert.ok(humanRequestActions.some(action => action.kind === 'label' && action.target === 'pr'
+    && action.remove.includes(LABELS.human)));
+});
+
+test('a pending human option on a question starts the planner with the issue input', () => {
+  const question = {
+    ...issue(4, [LABELS.human], 'Blocks: browse-and-search-media, MED-AC-014', now.toISOString(), 'Need a decision'),
+    comments: [comment('owner', '@sdd option 2', '2026-12-06T11:00:00Z')],
+  };
+  const actions = plan(state({ issues: [question] }), config);
+  assert.deepEqual(runs(actions), ['sdd-plan {"slots":0,"issue":4,"pr":0}']);
+  assert.ok(actions.some(action => action.kind === 'run' && action.key.startsWith(`answer-4-${question.comments[0].id}-`)));
+
+  const answered = {
+    ...question,
+    comments: [...question.comments, comment('factory[bot]', 'Working on it.', '2026-12-06T11:20:00Z')],
+  };
+  assert.deepEqual(runs(plan(state({ issues: [answered] }), config)), []);
+});
+
+test('an acceptance does not resume a pull request stopped for another reason', () => {
+  const marker = review(HEAD, 'approve', '2026-12-06T11:00:00Z', BOT, 'structure');
+  const failing = specPull({
+    labels: [LABELS.factory, LABELS.spec, LABELS.human], checks: 'fail',
+    comments: [marker, comment('owner', '@sdd accept', '2026-12-06T11:30:00Z')],
+  });
+  assert.deepEqual(plan(state({ pulls: [failing] }), config), []);
+});
+
+test('a pending @sdd request clears needs-human and starts the pull request developer', () => {
+  const requested = pull({
+    labels: [LABELS.factory, LABELS.human],
+    comments: [comment('owner', '@sdd please rename this field', '2026-12-06T11:00:00Z')],
+  });
+  const actions = plan(state({ pulls: [requested] }), config);
+  assert.deepEqual(runs(actions), ['sdd-deliver {"issue":3,"pr":10}']);
+  assert.ok(actions.some(action => action.kind === 'label' && action.target === 'pr'
+    && action.remove.includes(LABELS.human)));
+});
+
+test('ready issues with Blocks or unknown criteria become questions, not deliveries', () => {
+  const blocked = issue(1, [LABELS.ready], 'Blocks: browse-and-search-media, MED-AC-014');
+  const unknown = issue(2, [LABELS.ready], 'Criteria: MED-AC-999');
+  const actions = plan(state({ issues: [blocked, unknown], criteriaIds: ['MED-AC-014', 'MED-AC-001'] }), config);
+  assert.deepEqual(runs(actions), []);
+  assert.equal(actions.filter(action => action.kind === 'label'
+    && action.add.includes(LABELS.human) && action.remove.includes(LABELS.ready)).length, 2);
+  assert.ok(actions.some(action => action.kind === 'comment' && action.number === 2
+    && action.body.includes('MED-AC-999')));
+});
+
+test('Blocks claims change and criterion work in unplanned output', () => {
+  const body = 'Blocks: browse-and-search-media, MED-AC-014';
+  assert.deepEqual(blockedOf(body), ['browse-and-search-media', 'MED-AC-014']);
+  const question = issue(1, [LABELS.human], body);
+  const todo = unplanned([question], {
+    testsConfigured: true,
+    changes: [
+      { change: 'browse-and-search-media', criteria: ['MED-AC-014'] },
+      { change: 'other-change', criteria: ['MED-AC-015', 'MED-AC-016'] },
+    ],
+    requirements: [{ id: 'MED-BR-001', title: 'Search', capability: 'media', criteria: ['MED-AC-014', 'MED-AC-015'] }],
+  }, 1);
+  assert.equal(todo.max_slice_criteria, 1);
+  assert.deepEqual(todo.changes.map(change => change.change), ['other-change']);
+  assert.equal(todo.changes[0].oversized, true);
+  assert.deepEqual(todo.requirements[0].criteria, ['MED-AC-015']);
+  assert.deepEqual(todo.questions, [{ number: 1, title: '', blocks: ['browse-and-search-media', 'MED-AC-014'] }]);
+});
+
+test('an open spec gap starts the planner even when the queue has no room', () => {
+  const gap = issue(20, [LABELS.specGap], '', now.toISOString(), 'Spec gap: missing capability');
+  const ready = [1, 2, 3, 4].map(number => issue(number, [LABELS.ready]));
+  const running = [8, 9].map(number => issue(number, [LABELS.inProgress], '', now.toISOString()));
+  const actions = plan(state({ issues: [gap, ...ready, ...running] }), config);
+  assert.equal(planSlots(state({ issues: [gap, ...ready, ...running] }), config), 0);
+  assert.deepEqual(runs(actions), ['sdd-plan {"slots":0}']);
+});
+
+test('a fresh image closes the notice and resumes env-labeled items', () => {
+  const notice = issue(90, [LABELS.human], IMAGE_NOTICE_BODY, now.toISOString(), 'Factory: rebuild the daemon image');
+  const environmentIssue = issue(5, [LABELS.ready, LABELS.human, LABELS.env]);
+  const environmentPull = pull({ labels: [LABELS.factory, LABELS.human, LABELS.env] });
+  const actions = plan(state({
+    image: 'fresh', notice, issues: [notice, environmentIssue], pulls: [environmentPull],
+  }), config);
+  assert.ok(actions.some(action => action.kind === 'close-issue' && action.number === 90));
+  assert.ok(actions.some(action => action.kind === 'label' && action.target === 'issue' && action.number === 5
+    && action.remove.includes(LABELS.env) && action.remove.includes(LABELS.human)));
+  assert.ok(actions.some(action => action.kind === 'comment' && action.target === 'issue' && action.number === 5
+    && action.body === 'The factory image was rebuilt; continuing.'));
+  assert.deepEqual(runs(actions), ['sdd-review {"issue":3,"pr":10}', 'sdd-deliver {"issue":5,"pr":0}']);
+});
+
+test('factory config defaults autonomy to human and resolves an available plan trigger', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sdd-config-'));
+  try {
+    mkdirSync(join(root, '.sdd'), { recursive: true });
+    mkdirSync(join(root, '.paseo/triggers'), { recursive: true });
+    writeFileSync(join(root, '.sdd/factory.json'), JSON.stringify({
+      version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, merge: 'auto', humans: ['owner'],
+    }));
+    for (const [file, name] of [['sdd-deliver.yml', 'sdd-deliver'], ['sdd-review.yml', 'sdd-review']]) {
+      writeFileSync(join(root, '.paseo/triggers', file),
+        `name: ${name}\nrun:\n  target:\n    cwd: /workspace/product\n`);
+    }
+    const withoutPlanner = readConfig(root);
+    assert.deepEqual(withoutPlanner.autonomy, { structure: 'human', completion: 'human' });
+    assert.equal(withoutPlanner.max_slice_criteria, 10);
+    assert.equal(withoutPlanner.plan, 'off');
+    assert.equal(withoutPlanner.triggers.plan, undefined);
+
+    writeFileSync(join(root, '.paseo/triggers/sdd-plan.yml'),
+      'name: sdd-REPLACE_PRODUCT-plan\nrun:\n  target:\n    cwd: /workspace/REPLACE_REPOSITORY_NAME\n');
+    assert.equal(readConfig(root).triggers.plan, undefined);
+
+    // The template's header comment names the placeholders; a filled-in trigger is still used.
+    writeFileSync(join(root, '.paseo/triggers/sdd-plan.yml'),
+      '# Replace every REPLACE_* value, then `paseo hub deploy`.\nname: sdd-plan\nrun:\n  target:\n    cwd: /workspace/product\n');
+    assert.equal(readConfig(root).triggers.plan, 'sdd-plan');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 const daemon = await import('../template/.paseo/factory/configure-daemon.mjs' as string);
 
 test('factory OMP settings: SDD defaults, overridden by the product, records merged key by key', () => {
@@ -292,6 +506,9 @@ test('watch fingerprint ignores ready-to-in-progress swaps and notices relevant 
   assert.notEqual(watchFingerprint({ ...snapshot, head: OLD }, config.humans), original);
   assert.notEqual(watchFingerprint({
     ...snapshot, pulls: [{ ...snapshot.pulls[0], comments: [{ author: 'owner' }] }],
+  }, config.humans), original);
+  assert.notEqual(watchFingerprint({
+    ...snapshot, issues: [{ ...snapshot.issues[0], comments: [{ author: 'owner' }] }],
   }, config.humans), original);
 });
 
