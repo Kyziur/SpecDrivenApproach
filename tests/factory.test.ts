@@ -384,7 +384,12 @@ test('factory config defaults autonomy to human and resolves an available plan t
     assert.equal(withoutPlanner.triggers.plan, undefined);
 
     writeFileSync(join(root, '.paseo/triggers/sdd-plan.yml'),
-      'name: sdd-plan\nrun:\n  target:\n    cwd: /workspace/product\n');
+      'name: sdd-REPLACE_PRODUCT-plan\nrun:\n  target:\n    cwd: /workspace/REPLACE_REPOSITORY_NAME\n');
+    assert.equal(readConfig(root).triggers.plan, undefined);
+
+    // The template's header comment names the placeholders; a filled-in trigger is still used.
+    writeFileSync(join(root, '.paseo/triggers/sdd-plan.yml'),
+      '# Replace every REPLACE_* value, then `paseo hub deploy`.\nname: sdd-plan\nrun:\n  target:\n    cwd: /workspace/product\n');
     assert.equal(readConfig(root).triggers.plan, 'sdd-plan');
   } finally {
     rmSync(root, { recursive: true, force: true });

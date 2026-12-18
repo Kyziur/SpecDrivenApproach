@@ -216,11 +216,11 @@ export function readConfig(root: string): Config {
     return value;
   };
   const maxSliceCriteria = positive(data.max_slice_criteria ?? 10, 'max_slice_criteria');
+  // Planning needs the planner; answers and specification pull requests use it whenever its trigger is filled in.
   const planPath = join(root, '.paseo/triggers/sdd-plan.yml');
-  let planTrigger: string | undefined;
-  if (existsSync(planPath) && !readFileSync(planPath, 'utf8').includes('REPLACE_')) {
-    planTrigger = triggerFile(root, 'sdd-plan').name;
-  }
+  const planTrigger = planning === 'auto'
+    || existsSync(planPath) && !/^name:\s*\S*REPLACE_/m.test(readFileSync(planPath, 'utf8'))
+    ? triggerFile(root, 'sdd-plan').name : undefined;
   return {
     version: 1, merge: data.merge, humans: data.humans, plan: planning,
     autonomy: { structure: autonomyValue('structure'), completion: autonomyValue('completion') },
