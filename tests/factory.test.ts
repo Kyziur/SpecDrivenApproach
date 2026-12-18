@@ -248,6 +248,18 @@ test('rule-class spec changes need human acceptance on the pull or its closed is
   assert.ok(acceptedIssueActions.some(action => action.kind === 'merge'));
   assert.ok(acceptedIssueActions.some(action => action.kind === 'label'
     && action.target === 'pr' && action.remove.includes(LABELS.human)));
+
+  // GitHub logins are case-insensitive.
+  const otherCase = specPull({ comments: [marker, comment('Owner', '@sdd accept', '2026-12-06T11:30:00Z')] });
+  assert.ok(plan(state({ pulls: [otherCase] }), config).some(action => action.kind === 'merge'));
+
+  // New instructions after an acceptance withdraw it: the rewritten draft waits for a new acceptance.
+  const reworked = specPull({
+    comments: [review(HEAD, 'approve', '2026-12-06T11:45:00Z', BOT, 'rule')],
+    issueComments: [comment('owner', '@sdd accept', '2026-12-06T11:00:00Z'),
+      comment('owner', '@sdd keep the limit at five', '2026-12-06T11:10:00Z')],
+  });
+  assert.ok(!plan(state({ pulls: [reworked] }), config).some(action => action.kind === 'merge'));
 });
 
 test('spec PR fixes and rebases use the plan trigger with zero planning slots', () => {

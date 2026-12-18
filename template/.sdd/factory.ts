@@ -170,12 +170,12 @@ export function watchFingerprint(snapshot: WatchSnapshot, humans: string[]) {
     number: issue.number,
     queued: issue.labels.includes(LABELS.ready) || issue.labels.includes(LABELS.inProgress),
     human: issue.labels.includes(LABELS.human),
-    humanComments: (issue.comments ?? []).filter(comment => humans.includes(comment.author)).length,
+    humanComments: (issue.comments ?? []).filter(comment => isHuman(humans, comment.author)).length,
   })).sort((a, b) => a.number - b.number);
   const pulls = snapshot.pulls.map(pull => ({
     number: pull.number, headSha: pull.headSha, draft: pull.draft,
     human: pull.labels.includes(LABELS.human),
-    humanComments: pull.comments.filter(comment => humans.includes(comment.author)).length,
+    humanComments: pull.comments.filter(comment => isHuman(humans, comment.author)).length,
   })).sort((a, b) => a.number - b.number);
   return JSON.stringify({ head: snapshot.head, issues, pulls });
 }
@@ -222,7 +222,7 @@ export function readConfig(root: string): Config {
     || existsSync(planPath) && !/^name:\s*\S*REPLACE_/m.test(readFileSync(planPath, 'utf8'))
     ? triggerFile(root, 'sdd-plan').name : undefined;
   return {
-    version: 1, merge: data.merge, humans: data.humans, plan: planning,
+    version: 1, merge: data.merge, humans: data.humans.map(login => login.toLowerCase()), plan: planning,
     autonomy: { structure: autonomyValue('structure'), completion: autonomyValue('completion') },
     max_slice_criteria: maxSliceCriteria,
     max_parallel: positive(data.max_parallel, 'max_parallel'),
@@ -281,8 +281,16 @@ function hasBlocksLine(body: string) {
 const ACCEPT_ONLY = /^\s*@sdd\s+accept\b[\s.!]*$/i;
 const ACCEPTANCE = /@sdd\s+(?:accept|option\s+\d+)\b/i;
 
+/** GitHub logins are case-insensitive; `humans` is stored lowercased by readConfig. */
+function isHuman(humans: string[], author: string) {
+  return humans.includes(author.toLowerCase());
+}
+
+/** A person accepted when their latest `@sdd` comment (on the pull request or its question) is an acceptance. */
 function acceptedByHuman(comments: Comment[], humans: string[]) {
-  return comments.some(comment => humans.includes(comment.author) && ACCEPTANCE.test(comment.body));
+  const last = comments.filter(comment => isHuman(humans, comment.author) && /@sdd\b/i.test(comment.body))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt)).at(-1);
+  return last !== undefined && ACCEPTANCE.test(last.body);
 }
 
 function isQuestionIssue(issue: Issue) {
@@ -338,7 +346,7 @@ type Marker = { sha: string; verdict: 'approve' | 'changes'; class?: 'structure'
 /** Review markers written by the pull request author (the factory bot) or a listed human, oldest first. */
 function markers(pull: Pull, config: Config): Marker[] {
   return pull.comments
-    .filter(c => c.author === pull.author || config.humans.includes(c.author))
+    .filter(c => c.author === pull.author || isHuman(config.humans, c.author))
     .flatMap(c => {
       const m = c.body.match(REVIEW);
       return m ? [{
@@ -350,7 +358,7 @@ function markers(pull: Pull, config: Config): Marker[] {
 function lastApprovedClass(comments: Comment[], author: string, humans: string[]) {
   let decisionClass: 'structure' | 'completion' | 'rule' = 'rule';
   for (const comment of comments) {
-    if (comment.author !== author && !humans.includes(comment.author)) continue;
+    if (comment.author !== author && !isHuman(humans, comment.author)) continue;
     const marker = comment.body.match(REVIEW);
     if (marker?.[2] === 'approve') decisionClass = marker[3] as typeof decisionClass ?? 'rule';
   }
@@ -460,7 +468,7 @@ export function plan(state: State, config: Config): Action[] {
     });
   };
   const answeredHumanComments = (comments: Comment[], replyAuthor: (author: string) => boolean) =>
-    comments.filter(comment => config.humans.includes(comment.author) && /@sdd\b/i.test(comment.body)
+    comments.filter(comment => isHuman(config.humans, comment.author) && /@sdd\b/i.test(comment.body)
       && !comments.some(reply => replyAuthor(reply.author) && reply.createdAt > comment.createdAt));
   const linked = new Set(state.pulls.map(pull => closedIssue(pull.body)).filter((number): number is number => number !== undefined));
 
@@ -468,8 +476,7 @@ export function plan(state: State, config: Config): Action[] {
     const isSpec = specPull(pull);
     const issue = closedIssue(pull.body) ?? 0;
     const resumedForImage = imageResume && pull.labels.includes(LABELS.factory) && pull.labels.includes(LABELS.env);
-    const accepted = isSpec && (acceptedByHuman(pull.comments, config.humans)
-      || acceptedByHuman(pull.issueComments ?? [], config.humans));
+    const accepted = isSpec && acceptedByHuman([...pull.comments, ...pull.issueComments ?? []], config.humans);
     const pending = answeredHumanComments(pull.comments, author => author === pull.author);
     const requests = pending.filter(comment => !ACCEPT_ONLY.test(comment.body));
     const all = markers(pull, config);
