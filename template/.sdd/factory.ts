@@ -481,7 +481,9 @@ export function plan(state: State, config: Config): Action[] {
     const requests = pending.filter(comment => !ACCEPT_ONLY.test(comment.body));
     const all = markers(pull, config);
     const head = all.filter(marker => marker.sha === pull.headSha).at(-1);
-    const mergeable = config.merge === 'auto' && pull.checks === 'pass' && pull.mergeable === 'clean';
+    // A specification pull request changes no code: path-filtered CI may start no check for it at all.
+    const checksPassed = pull.checks === 'pass' || isSpec && pull.checks === 'none';
+    const mergeable = config.merge === 'auto' && checksPassed && pull.mergeable === 'clean';
 
     if (pull.labels.includes(LABELS.human) && !resumedForImage) {
       // A person's `@sdd` request resumes the pull request. An acceptance only merges an approved specification

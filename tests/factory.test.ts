@@ -249,6 +249,12 @@ test('rule-class spec changes need human acceptance on the pull or its closed is
   assert.ok(acceptedIssueActions.some(action => action.kind === 'label'
     && action.target === 'pr' && action.remove.includes(LABELS.human)));
 
+  // Path-filtered CI may start no check for a specification pull request; a code pull request still waits.
+  const noChecks = specPull({ checks: 'none', comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z', BOT, 'structure')] });
+  assert.ok(plan(state({ pulls: [noChecks] }), config).some(action => action.kind === 'merge'));
+  const codeNoChecks = pull({ checks: 'none', comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z')] });
+  assert.ok(!plan(state({ pulls: [codeNoChecks] }), config).some(action => action.kind === 'merge'));
+
   // GitHub logins are case-insensitive.
   const otherCase = specPull({ comments: [marker, comment('Owner', '@sdd accept', '2026-12-06T11:30:00Z')] });
   assert.ok(plan(state({ pulls: [otherCase] }), config).some(action => action.kind === 'merge'));
