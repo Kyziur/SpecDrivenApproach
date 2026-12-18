@@ -12,11 +12,33 @@ The factory adds no new source of truth. Everything on `main` is the source: liv
 | Architect | You with an interactive agent | `sdd-architecture` | `docs/architecture`, ADRs, acceptance-test driver and `test_command` (walking skeleton) |
 | Designer | You with an interactive agent (any design tool) | `sdd-design` | Frames named with AC IDs, referenced by source and frame in `design.md` |
 | Developer | Factory agent (`sdd-deliver` trigger) | `sdd-deliver` | Pull request: code, acceptance tests, archived change, green `check` |
-| Reviewer | Factory agent (`sdd-review` trigger), a different model | `sdd-review` | Review comment with a verdict on the exact head commit; `Spec gap:` issues |
-| Planner | Factory agent (`sdd-<product>-plan` trigger) | `sdd-plan` | Ready issues and questions |
+| Reviewer | Factory agent (`sdd-review` trigger), a different model | `sdd-review` | Review comment with a verdict on the exact head commit (and the decision class of a specification pull request); `Spec gap:` issues |
+| Planner | Factory agent (`sdd-<product>-plan` trigger) | `sdd-plan` | Ready issues, specification pull requests (slicing and completion), questions about product rules, and the specification answers to them |
 | Dispatcher | `node .sdd/factory.ts dispatch` on a schedule | — | Labels, runs, merges; deterministic, no model decisions |
 
 Requirements are written one change at a time on `main` (proposal pull requests), so requirement IDs never collide. The planner uses `main` as its source: active changes are work, as are living automated acceptance criteria not yet named by a test. Developers only implement changes that are already on `main`.
+
+## Who decides
+
+Every specification decision has a class (skill `sdd`, **Who decides**):
+
+| Class | Examples | Decided by |
+| --- | --- | --- |
+| `structure` | Split a change too large for one pull request, move requirements with their scenarios (IDs unchanged) into a change that can wait for its prerequisite, reorder delivery along the capability map | The factory: planner writes, reviewer checks, dispatcher merges |
+| `completion` | An examples table drawn from the vision and design frames, the failure state an existing rule implies, a `MANUAL` qualification for hardware-only proof; each addition names its source | The factory, like structure |
+| `rule` | Scope, a changed or removed rule, user-visible behavior with several reasonable answers, platforms, formats, licensing, cost, privacy, new technology | You |
+
+The factory writes its decisions as **specification pull requests** (`sdd:factory` + `sdd:spec`, branch `spec/<slug>`): they change only active changes in `openspec/changes` and the vision's capability map. `node .sdd/sdd.ts spec-diff --base origin/main` reports what moved, was added, modified or removed, and the lowest class the diff can have; the reviewer may raise it and records it in its marker. `autonomy` in `.sdd/factory.json` says which classes merge without you. Merged specification pull requests are the decision log: `node .sdd/factory.ts decisions [--since 7d]` lists them with their class, and the questions and specification pull requests waiting for you.
+
+Only rules reach you, as a **question**: an issue with `sdd:needs-human`, a `Blocks:` line, options with the recommended one first, and a specification pull request drafting that option. Answer with one comment on the question or the pull request:
+
+| Comment | Effect |
+| --- | --- |
+| `@sdd accept` | The draft merges once the reviewer approved it |
+| `@sdd option 2` | The planner rewrites the draft to that option; it merges after review |
+| `@sdd <instructions>` | The planner rewrites the draft; it waits for your `@sdd accept` or merge |
+
+Merging the pull request yourself works too.
 
 ## Work state on GitHub
 
@@ -29,24 +51,31 @@ Depends on: #12, #14
 ```
 
 `Change:` delivers an OpenSpec change. `Criteria:` delivers or proves criteria already in living specs: greenfield baseline criteria, brownfield untested criteria, or a bug fix that violates them. An issue with neither line is still a bug fix restoring specified behavior. `Depends on:` is optional.
+
+Questions and spec gaps are not work items. Instead of `Change:` or `Criteria:` they carry `Blocks: <change-id or AC IDs>`: the work held back until they are answered, so the planner neither plans it nor asks twice. A specification pull request's body starts with `Spec change: structure|completion|rule` and `Closes #N` when it answers an issue.
+
 | Label | Set by | Meaning |
 | --- | --- | --- |
-| `sdd:ready` | You | Start this issue when its dependencies are closed and a slot is free |
+| `sdd:ready` | You, planner | Start this issue when its dependencies are closed and a slot is free |
 | `sdd:in-progress` | Dispatcher | A developer run was started for the issue |
-| `sdd:factory` | Developer | Pull request made by the factory; a draft while its developer run is still working |
+| `sdd:factory` | Developer, planner | Pull request made by the factory; a draft while its developer run is still working |
+| `sdd:spec` | Planner | Specification pull request (with `sdd:factory`): fixed and continued by the planner, merged within `autonomy` |
+| `sdd:spec-gap` | Reviewer, you | A gap the planner resolves itself with a specification pull request; also how you ask the factory to correct a decision |
 | `sdd:approved` | Reviewer | The reviewer approved the current head commit |
 | `sdd:changes-requested` | Reviewer | The reviewer asked for changes on the current head commit |
-| `sdd:needs-human` | Any | The factory stopped; read the last comment. Remove the label to let it continue |
+| `sdd:needs-human` | Any | The factory stopped or asks you; read the last comment. Remove the label, or comment `@sdd` on a pull request or question, to let it continue |
+| `sdd:env` | Developer | With `sdd:needs-human`: the developer stopped because the factory image or access lacks something named in its comment. Removed with `sdd:needs-human` once the image is rebuilt |
 
 The reviewer starts its comment with a marker for the commit it reviewed; a developer who answers a review without new commits (for example, to dispute a finding) starts its reply with a marker too:
 
 ```markdown
 <!-- sdd-review sha=<full head sha> verdict=approve|changes -->
+<!-- sdd-review sha=<full head sha> verdict=approve class=structure|completion|rule -->
 <!-- sdd-fix for=<sha the review was about> -->
 <!-- sdd-retry -->
 ```
 
-A pull request needs a review whenever its head commit has no marker, so new commits always get a new review and labels cannot go stale unnoticed. Only markers written by the pull request's author (the App's bot, `<slug>[bot]`, a login no person can register) or by a person listed in `humans` count. The dispatcher writes `sdd-retry` when it starts a developer run again; it counts the attempts.
+The `class` appears on specification pull requests; a missing class counts as `rule`. A pull request needs a review whenever its head commit has no marker, so new commits always get a new review and labels cannot go stale unnoticed. Only markers written by the pull request's author (the App's bot, `<slug>[bot]`, a login no person can register) or by a person listed in `humans` count. The dispatcher writes `sdd-retry` when it starts a developer run again; it counts the attempts.
 
 If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` with its approval: you perform the checks and merge.
 
@@ -54,27 +83,31 @@ If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` wi
 
 `node .sdd/factory.ts dispatch` reads issues and factory pull requests with `gh`, decides, and acts. `--dry-run` prints the plan only. Each tick, in this order:
 
-1. **Request.** A comment from a person in `humans` containing `@sdd` that the factory has not answered yet starts a developer run on that pull request (also with `sdd:approved`).
+1. **Request.** A comment from a person in `humans` containing `@sdd` that the factory has not answered yet starts a developer run on that pull request (also with `sdd:approved`, and with `sdd:needs-human`, which it removes). `@sdd accept` alone is not a request.
 2. **Conflict.** A factory pull request that conflicts with `main`, or is behind it while branch protection requires up-to-date branches, gets a developer run to rebase it, before any review or merge; the rebased head then gets a new review.
 3. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
-4. **Merge.** An `approve` marker on the head commit, all checks passed, no conflict and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`.
+4. **Merge.** An `approve` marker on the head commit, all checks passed, no conflict and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`. A specification pull request merges only when its class is `structure` or `completion` and `autonomy` allows that class, or when you accepted it (`@sdd accept` or `@sdd option N` on it or on the issue it closes); otherwise it gets `sdd:needs-human` with what you decide.
 5. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests the pull request gets `sdd:needs-human` instead.
+   On a specification pull request every developer-role run of steps 1, 2, 5 and 6 starts the planner (`issue`, `pr`) instead of the developer.
 6. **Retry.** The developer opens a draft pull request as soon as it starts. An `sdd:in-progress` issue with no factory pull request after `start_minutes` (Hub failed the run, or it died before opening the draft), or a draft that has not changed for `stale_hours` (its run died mid-way), gets the developer started again with an `sdd-retry` comment. After `max_retries` retries since the issue was last started (or since you last removed `sdd:needs-human` from the draft), it gets `sdd:needs-human` instead (an issue also loses `sdd:in-progress` and frees its slot): read the comment, fix the cause, then add `sdd:ready` to the issue, or remove `sdd:needs-human` from the draft.
-7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`.
-
-8. **Plan.** When `plan: "auto"` and `test_command` is configured, count open issues labeled `sdd:ready` or `sdd:in-progress` (excluding `sdd:needs-human`). If the count is below `2 × max_parallel` and `node .sdd/factory.ts unplanned` reports work, start the planner with `slots` equal to `2 × max_parallel − queued`. Work named by any open issue's `Change:` or `Criteria:` is already planned, regardless of labels.
+7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`. A ready issue with a `Blocks:` line, or with `Criteria:` IDs that are not in the living specs, is a question, not work: it gets `sdd:needs-human` and a comment on how to answer it instead.
+8. **Answer.** An unanswered `@sdd` comment from a person on a question or spec-gap issue starts the planner for that issue (`issue`); it writes the answer into the question's specification pull request.
+9. **Plan.** When `plan: "auto"` and `test_command` is configured, count open issues labeled `sdd:ready` or `sdd:in-progress` (excluding `sdd:needs-human`). If the count is below `2 × max_parallel` and `node .sdd/factory.ts unplanned` reports work, start the planner with `slots` equal to `2 × max_parallel − queued`. Open `sdd:spec-gap` issues without a pull request start it too, whatever the queue. Work named by any open issue's `Change:`, `Criteria:` or `Blocks:` is already planned, regardless of labels.
+10. **Environment.** When the rebuild notice closes because the image is fresh again, items labeled `sdd:env` lose it and `sdd:needs-human`, and continue.
 
 Other drafts and pull requests with `sdd:needs-human` are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a review, fix or rebase run that died without leaving its marker is retried in the next window.
 
 Every run finishes with a structured output that Hub checks against the trigger's `output.schema` (the developer's ready pull request or the comment that stops it, the reviewer's verdict comment, the planner's issues). Hub ends a run and revokes its GitHub token as soon as the agent calls `finish_execution`, so a call without that output is refused instead of ending the run early.
 
-`node .sdd/factory.ts unplanned` prints the planner's JSON work list. It reports active changes and living requirements with automated criteria not named by tests; requirements modified or removed by an active change are left to that change. MANUAL-only requirements are not included.
+`node .sdd/factory.ts unplanned` prints the planner's JSON work list. It reports active changes (flagged `oversized` above `max_slice_criteria` criteria) and living requirements with automated criteria not named by tests; requirements modified or removed by an active change are left to that change. MANUAL-only requirements are not included. It also lists open spec gaps without a pull request and open questions.
 
 Runs start a dispatcher tick when they end, so the flow need not wait for the two-hour schedule. The developer, reviewer and planner use `node .sdd/factory.ts tick --here` from inside the factory container, and a tick that merged a pull request starts the next tick itself, so dependent issues and new work on `main` start at once. The schedule remains a safety net: if a run cannot start the tick, the schedule catches up.
 
-When a slice is not ready (a vague rule, a missing number, no design frame), the planner opens a question issue with `sdd:needs-human` and, for a rule that must change, a draft proposal pull request that closes it. Edit the proposal to the option you choose and merge it, then `tick`; the planner plans the change.
+When a slice is not ready (a change too large or needing a later capability, a missing example, no `MANUAL` line for hardware-only proof), the planner fixes the specification with a specification pull request and plans the slice after it merges. Only a missing **rule** becomes a question for you (see [Who decides](#who-decides)).
 
-The reviewer blocks a pull request only for a violated specified rule (by ID), a regression, a security, data-loss or crash defect, or broken proof and scope rules, and reports every blocking finding in its first review. Behavior the specification does not define never blocks: the reviewer opens one `Spec gap:` issue with `sdd:needs-human`, the planner holds back slices of that requirement, and you answer it with a proposal like a planner question.
+The reviewer blocks a pull request only for a violated specified rule (by ID), a regression, a security, data-loss or crash defect, or broken proof and scope rules, and reports every blocking finding in its first review. What the environment cannot run (another platform, physical devices) is listed under Not checked or MANUAL checks, never a finding. Behavior the specification does not define never blocks: the reviewer opens one `Spec gap:` issue with `Blocks:`, labeled `sdd:spec-gap` when the answer follows from the vision, design or another rule (the planner resolves it) or `sdd:needs-human` when it is a rule (a question for you).
+
+The developer stops only for a rule decision, a proof that would need a weaker test, or the environment (with `sdd:env`, naming the missing tool). Unfinished review findings are not a stop; `max_review_rounds` bounds them.
 
 `node .sdd/factory.ts status` prints the work items and the plan without acting; `node .sdd/factory.ts labels` creates the labels.
 
@@ -90,6 +123,8 @@ Settings live in `.sdd/factory.json`:
   "max_retries": 2,
   "merge": "auto",
   "plan": "off",
+  "autonomy": { "structure": "auto", "completion": "auto" },
+  "max_slice_criteria": 10,
   "humans": ["your-github-login"]
 }
 ```
@@ -108,6 +143,8 @@ The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml`, `
 | `max_retries` | `2` | Developer runs started again for one issue or draft before it gets `sdd:needs-human`. `0` hands it to you at once. |
 | `merge` | `"auto"` | `"auto"`: the dispatcher squash-merges a pull request whose head commit is approved, whose checks passed and which does not conflict. `"human"`: approved pull requests wait for you to merge. |
 | `humans` | `[]` | GitHub logins of the people who steer the factory: only their `@sdd` comments start a developer run, and only their review markers count besides the factory's own. Put at least your login here. |
+| `autonomy` | `{"structure": "human", "completion": "human"}` when missing; new products get `"auto"` for both | Which classes of specification pull requests the dispatcher merges after the reviewer's approval without you. `"human"`: such a pull request waits for your `@sdd accept` or merge. Rules always wait for you. |
+| `max_slice_criteria` | `10` | Most acceptance criteria one work item should deliver. The planner splits larger changes first (`unplanned` flags them `oversized`) and `sdd validate` warns about them. |
 | `plan` | `"off"` | `"auto"` enables planning on each tick when `test_command` is configured, the ready/in-progress queue is below `2 × max_parallel`, and unplanned work exists. Missing means `"off"`. One planner starts per `main` head commit and `stale_hours` window; a failed planner can retry in the next window. |
 
 Changes take effect at the next tick, once they are on `main`.

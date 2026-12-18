@@ -52,7 +52,9 @@ Run as `node .sdd/sdd.ts <command>` from the product root. Output is compact JSO
 | `finish CHANGE` | Check, then archive the change into the living specs |
 | `rebase CHANGE [--resolved]` | After `git rebase`: reopen an archived change, list requirements changed meanwhile; re-anchor once merged |
 | `next-id DOMAIN KIND` | Next unused ID, e.g. `next-id LOAN AC` |
-| `validate` | Validate all living specs |
+| `validate` | Validate all living specs; warn about active changes with more criteria than one work item should deliver |
+| `ids` | Every requirement and criterion ID in the living specs |
+| `spec-diff [--base REF]` | Requirements and scenarios moved, added, modified or removed against the base, and the decision class: `structure`, `completion` or `rule` |
 | `examples [CHANGE]` | Write scenario example tables to `.sdd/examples.json` for tests (`check` does this too) |
 | `ci --base SHA` | The pull-request check (see below) |
 | `openspec ...` | The pinned OpenSpec CLI, e.g. `openspec instructions proposal --change X` |

@@ -7,5 +7,7 @@
   "max_retries": 2,
   "merge": "auto",
   "plan": "off",
+  "autonomy": { "structure": "auto", "completion": "auto" },
+  "max_slice_criteria": 10,
   "humans": []
 }

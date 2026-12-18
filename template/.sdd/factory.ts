@@ -23,6 +23,8 @@ export type Config = {
   humans: string[];
   /** `auto`: the dispatcher starts the planner when main owes work and the queue is short. */
   plan: 'off' | 'auto';
+  autonomy: { structure: 'auto' | 'human'; completion: 'auto' | 'human' };
+  max_slice_criteria: number;
   triggers: { deliver: string; review: string; plan?: string };
 };
 export type Comment = { id: string; author: string; body: string; createdAt: string };
@@ -35,6 +37,8 @@ export type Pull = {
    */
   mergeable: 'clean' | 'conflict' | 'behind' | 'unknown';
   labels: string[]; body: string; comments: Comment[]; checks: Checks;
+  /** Comments on the issue this pull closes, gathered only for specification pull requests. */
+  issueComments?: Comment[];
   /** Drafts only: when a person last removed `sdd:needs-human`; retries before it no longer count. */
   resetAt?: string;
 };
@@ -54,7 +58,7 @@ export type Work = {
 /** `image` and the optional open notice are gathered for the image-upgrade guard. */
 export type State = {
   issues: Issue[]; pulls: Pull[]; closed: Set<number>; now: Date; work?: Work; head?: string;
-  image: ImageState; notice?: Issue;
+  image: ImageState; notice?: Issue; criteriaIds?: string[];
 };
 export type Action =
   | { kind: 'merge'; pr: number; reason: string }
@@ -68,6 +72,7 @@ export type Action =
 export const LABELS = {
   ready: 'sdd:ready', inProgress: 'sdd:in-progress', factory: 'sdd:factory',
   approved: 'sdd:approved', changes: 'sdd:changes-requested', human: 'sdd:needs-human',
+  spec: 'sdd:spec', specGap: 'sdd:spec-gap', env: 'sdd:env',
 } as const;
 const LABEL_INFO: Record<string, [string, string]> = {
   [LABELS.ready]: ['0e8a16', 'Factory: start this issue when its dependencies are closed'],
@@ -76,9 +81,12 @@ const LABEL_INFO: Record<string, [string, string]> = {
   [LABELS.approved]: ['0e8a16', 'Factory: reviewer approved the head commit'],
   [LABELS.changes]: ['d93f0b', 'Factory: reviewer requested changes on the head commit'],
   [LABELS.human]: ['b60205', 'Factory stopped: read the last comment, remove the label to continue'],
+  [LABELS.spec]: ['1d76db', 'Factory specification pull request; dispatcher applies the autonomy policy'],
+  [LABELS.specGap]: ['5319e7', 'Factory: specification gap for the planner to resolve'],
+  [LABELS.env]: ['fbca04', 'Factory stopped because the environment needs attention'],
 };
 
-const REVIEW = /<!--\s*sdd-review\s+sha=([0-9a-f]{40})\s+verdict=(approve|changes)\s*-->/;
+const REVIEW = /<!--\s*sdd-review\s+sha=([0-9a-f]{40})\s+verdict=(approve|changes)(?:\s+class=(structure|completion|rule))?\s*-->/;
 const FIXED = /<!--\s*sdd-fix\s+for=([0-9a-f]{40})\s*-->/;
 const RETRY = /<!--\s*sdd-retry\s*-->/;
 
@@ -152,7 +160,7 @@ function agentRunning(agent: ListedAgent) {
 
 export type WatchSnapshot = {
   head: string;
-  issues: { number: number; labels: string[] }[];
+  issues: { number: number; labels: string[]; comments?: { author: string }[] }[];
   pulls: { number: number; headSha: string; draft: boolean; labels: string[]; comments: { author: string }[] }[];
 };
 
@@ -162,6 +170,7 @@ export function watchFingerprint(snapshot: WatchSnapshot, humans: string[]) {
     number: issue.number,
     queued: issue.labels.includes(LABELS.ready) || issue.labels.includes(LABELS.inProgress),
     human: issue.labels.includes(LABELS.human),
+    humanComments: (issue.comments ?? []).filter(comment => humans.includes(comment.author)).length,
   })).sort((a, b) => a.number - b.number);
   const pulls = snapshot.pulls.map(pull => ({
     number: pull.number, headSha: pull.headSha, draft: pull.draft,
@@ -196,8 +205,26 @@ export function readConfig(root: string): Config {
   if (planning !== 'off' && planning !== 'auto') throw new Error('plan must be "off" or "auto"');
   const retries = data.max_retries ?? 2;
   if (!Number.isInteger(retries) || retries < 0) throw new Error('max_retries must be a non-negative integer');
+  const rawAutonomy = data.autonomy as unknown;
+  if (rawAutonomy !== undefined && (!rawAutonomy || typeof rawAutonomy !== 'object' || Array.isArray(rawAutonomy))) {
+    throw new Error('autonomy must be an object');
+  }
+  const autonomyData = rawAutonomy as Record<string, unknown> | undefined;
+  const autonomyValue = (key: 'structure' | 'completion') => {
+    const value = autonomyData?.[key] ?? 'human';
+    if (value !== 'auto' && value !== 'human') throw new Error(`autonomy.${key} must be "auto" or "human"`);
+    return value;
+  };
+  const maxSliceCriteria = positive(data.max_slice_criteria ?? 10, 'max_slice_criteria');
+  const planPath = join(root, '.paseo/triggers/sdd-plan.yml');
+  let planTrigger: string | undefined;
+  if (existsSync(planPath) && !readFileSync(planPath, 'utf8').includes('REPLACE_')) {
+    planTrigger = triggerFile(root, 'sdd-plan').name;
+  }
   return {
     version: 1, merge: data.merge, humans: data.humans, plan: planning,
+    autonomy: { structure: autonomyValue('structure'), completion: autonomyValue('completion') },
+    max_slice_criteria: maxSliceCriteria,
     max_parallel: positive(data.max_parallel, 'max_parallel'),
     max_review_rounds: positive(data.max_review_rounds, 'max_review_rounds'),
     stale_hours: positive(data.stale_hours, 'stale_hours'),
@@ -205,7 +232,7 @@ export function readConfig(root: string): Config {
     max_retries: retries,
     triggers: {
       deliver: triggerFile(root, 'sdd-deliver').name, review: triggerFile(root, 'sdd-review').name,
-      ...(planning === 'auto' ? { plan: triggerFile(root, 'sdd-plan').name } : {}),
+      ...(planTrigger ? { plan: planTrigger } : {}),
     },
   };
 }
@@ -241,19 +268,63 @@ export function criteriaOf(body: string): string[] {
   return line.match(/\b[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-AC-\d{3,}\b/g) ?? [];
 }
 
+/** Values named by an issue's `Blocks:` line: change ids and acceptance criterion ids. */
+export function blockedOf(body: string): string[] {
+  const line = body.match(/^\s*Blocks:(.*)$/im)?.[1] ?? '';
+  return [...new Set(line.match(/\b(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-AC-\d{3,}|[a-z0-9][a-z0-9-]*)\b/g) ?? [])];
+}
+
+function hasBlocksLine(body: string) {
+  return /^\s*Blocks\s*:/im.test(body);
+}
+
+const ACCEPT_ONLY = /^\s*@sdd\s+accept\b[\s.!]*$/i;
+const ACCEPTANCE = /@sdd\s+(?:accept|option\s+\d+)\b/i;
+
+function acceptedByHuman(comments: Comment[], humans: string[]) {
+  return comments.some(comment => humans.includes(comment.author) && ACCEPTANCE.test(comment.body));
+}
+
+function isQuestionIssue(issue: Issue) {
+  return issue.labels.includes(LABELS.human)
+    && (hasBlocksLine(issue.body) || /^Spec gap:/i.test(issue.title));
+}
+
+function gathersQuestionComments(issue: Issue) {
+  return issue.labels.includes(LABELS.specGap) || isQuestionIssue(issue);
+}
+
 /** Work on main that no open issue names yet, whatever the issue's labels. */
-export function unplanned(issues: Issue[], work: Work) {
-  const changes = new Set(issues.map(i => changeOf(i.body)));
-  const claimed = new Set(issues.flatMap(i => criteriaOf(i.body)));
+export function unplanned(issues: Issue[], work: Work, maxSliceCriteria = 10, pulls: Pull[] = []) {
+  const blocks = issues.map(issue => blockedOf(issue.body));
+  const changes = new Set(issues.flatMap((issue, index) => [
+    changeOf(issue.body), ...blocks[index].filter(value => !/-AC-\d{3,}$/.test(value)),
+  ]).filter((value): value is string => value !== undefined));
+  const claimed = new Set(issues.flatMap((issue, index) => [
+    ...criteriaOf(issue.body), ...blocks[index].filter(value => /-AC-\d{3,}$/.test(value)),
+  ]));
+  const linked = new Set(pulls.filter(pull => pull.labels.includes(LABELS.factory))
+    .map(pull => closedIssue(pull.body)).filter((number): number is number => number !== undefined));
+  const openGaps = issues.filter(issue => issue.labels.includes(LABELS.specGap) && !linked.has(issue.number));
+  const questions = issues.filter(isQuestionIssue);
   return {
-    changes: work.changes.filter(c => !changes.has(c.change)),
-    requirements: work.requirements.map(r => ({ ...r, criteria: r.criteria.filter(id => !claimed.has(id)) })).filter(r => r.criteria.length),
+    max_slice_criteria: maxSliceCriteria,
+    changes: work.changes.filter(change => !changes.has(change.change))
+      .map(change => ({ ...change, ...(change.criteria.length > maxSliceCriteria ? { oversized: true } : {}) })),
+    requirements: work.requirements.map(requirement => ({
+      ...requirement, criteria: requirement.criteria.filter(id => !claimed.has(id)),
+    })).filter(requirement => requirement.criteria.length),
+    gaps: openGaps.map(issue => ({ number: issue.number, title: issue.title })),
+    questions: questions.map(issue => ({ number: issue.number, title: issue.title, blocks: blockedOf(issue.body) })),
   };
 }
 
 /** Rolling-wave planning: keep about two issues per developer slot queued, no more. */
 export function planSlots(state: State, config: Config): number {
-  const queued = state.issues.filter(i => (i.labels.includes(LABELS.ready) || i.labels.includes(LABELS.inProgress)) && !i.labels.includes(LABELS.human));
+  const imageResume = state.image === 'fresh'
+    && (state.notice !== undefined || state.issues.some(issue => issue.title === IMAGE_NOTICE));
+  const queued = state.issues.filter(issue => (issue.labels.includes(LABELS.ready) || issue.labels.includes(LABELS.inProgress))
+    && (!issue.labels.includes(LABELS.human) || imageResume && issue.labels.includes(LABELS.env)));
   return Math.max(0, 2 * config.max_parallel - queued.length);
 }
 
@@ -263,15 +334,27 @@ export function closedIssue(body: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-type Marker = { sha: string; verdict: 'approve' | 'changes'; at: string };
+type Marker = { sha: string; verdict: 'approve' | 'changes'; class?: 'structure' | 'completion' | 'rule'; at: string };
 /** Review markers written by the pull request author (the factory bot) or a listed human, oldest first. */
 function markers(pull: Pull, config: Config): Marker[] {
   return pull.comments
     .filter(c => c.author === pull.author || config.humans.includes(c.author))
     .flatMap(c => {
       const m = c.body.match(REVIEW);
-      return m ? [{ sha: m[1], verdict: m[2] as Marker['verdict'], at: c.createdAt }] : [];
+      return m ? [{
+        sha: m[1], verdict: m[2] as Marker['verdict'], class: m[3] as Marker['class'], at: c.createdAt,
+      }] : [];
     });
+}
+
+function lastApprovedClass(comments: Comment[], author: string, humans: string[]) {
+  let decisionClass: 'structure' | 'completion' | 'rule' = 'rule';
+  for (const comment of comments) {
+    if (comment.author !== author && !humans.includes(comment.author)) continue;
+    const marker = comment.body.match(REVIEW);
+    if (marker?.[2] === 'approve') decisionClass = marker[3] as typeof decisionClass ?? 'rule';
+  }
+  return decisionClass;
 }
 
 export function plan(state: State, config: Config): Action[] {
@@ -283,6 +366,8 @@ export function plan(state: State, config: Config): Action[] {
     ...(state.notice ? [state.notice] : []),
     ...state.issues.filter(issue => issue.title === IMAGE_NOTICE && issue.number !== state.notice?.number),
   ].sort((a, b) => a.number - b.number);
+  const imageResume = state.image === 'fresh' && notices.length > 0;
+  const resumedIssues = new Set<number>();
 
   if (state.image === 'fresh') {
     for (const notice of notices) actions.push({
@@ -308,129 +393,283 @@ export function plan(state: State, config: Config): Action[] {
       });
     }
   }
-  /**
-   * Start the developer again on work whose run left nothing behind (Hub failed it, or it died), at most
-   * `max_retries` times since the person last (re)started it; then hand it to a person. The `sdd-retry` comment
-   * counts the attempts and, by updating the item, restarts its idle clock.
-   */
-  const retry = (target: 'issue' | 'pr', number: number, inputs: { issue: number; pr: number },
-    comments: Comment[], resetAt: string | undefined, why: string) => {
+
+  if (imageResume) {
+    for (const issue of state.issues.filter(item => item.labels.includes(LABELS.env))) {
+      resumedIssues.add(issue.number);
+      actions.push({
+        kind: 'label', target: 'issue', number: issue.number, add: [],
+        remove: [LABELS.env, LABELS.human], reason: `#${issue.number}: factory image rebuilt`,
+      });
+      actions.push({
+        kind: 'comment', target: 'issue', number: issue.number,
+        body: 'The factory image was rebuilt; continuing.',
+      });
+    }
+    for (const pull of state.pulls.filter(item => item.labels.includes(LABELS.factory) && item.labels.includes(LABELS.env))) {
+      actions.push({
+        kind: 'label', target: 'pr', number: pull.number, add: [],
+        remove: [LABELS.env, LABELS.human], reason: `#${pull.number}: factory image rebuilt`,
+      });
+      actions.push({
+        kind: 'comment', target: 'pr', number: pull.number,
+        body: 'The factory image was rebuilt; continuing.',
+      });
+    }
+  }
+
+  const retry = (
+    target: 'issue' | 'pr', number: number, inputs: Record<string, number>, trigger: string | undefined,
+    comments: Comment[], resetAt: string | undefined, why: string,
+  ) => {
     const done = comments.filter(c => RETRY.test(c.body) && (!resetAt || c.createdAt > resetAt)).length;
     if (done < config.max_retries) {
-      if (state.image === 'stale') return;
-      actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs,
+      if (!trigger || state.image === 'stale') return;
+      actions.push({
+        kind: 'run', trigger, inputs,
         key: ['retry', target, number, resetAt ? Date.parse(resetAt) : 0, done + 1].join('-'),
-        reason: `#${number}: ${why}, retry ${done + 1} of ${config.max_retries}` });
-      actions.push({ kind: 'comment', target, number,
-        body: `<!-- sdd-retry -->\nThe developer run ${why}. Starting it again (retry ${done + 1} of ${config.max_retries}).` });
+        reason: `#${number}: ${why}, retry ${done + 1} of ${config.max_retries}`,
+      });
+      actions.push({
+        kind: 'comment', target, number,
+        body: `<!-- sdd-retry -->\nThe developer run ${why}. Starting it again (retry ${done + 1} of ${config.max_retries}).`,
+      });
       return;
     }
-    actions.push({ kind: 'label', target, number, add: [LABELS.human], remove: target === 'issue' ? [LABELS.inProgress] : [],
-      reason: `#${number}: ${why} after ${done} retries` });
-    actions.push({ kind: 'comment', target, number,
+    actions.push({
+      kind: 'label', target, number, add: [LABELS.human],
+      remove: target === 'issue' ? [LABELS.inProgress] : [],
+      reason: `#${number}: ${why} after ${done} retries`,
+    });
+    actions.push({
+      kind: 'comment', target, number,
       body: `The developer run ${why}, also after ${done} retries. Check the runs in Hub, fix the cause, then remove \`sdd:needs-human\``
-        + (target === 'issue' ? ' and add `sdd:ready` to start it again.' : ' to let the factory continue.') });
+        + (target === 'issue' ? ' and add `sdd:ready` to start it again.' : ' to let the factory continue.'),
+    });
   };
 
+  const specPull = (pull: Pull) => pull.labels.includes(LABELS.factory) && pull.labels.includes(LABELS.spec);
+  const developerRun = (pull: Pull, issue: number, reason: string, keyParts: (string | number)[]) => {
+    const isSpec = specPull(pull);
+    const trigger = isSpec ? config.triggers.plan : config.triggers.deliver;
+    if (!trigger || state.image === 'stale') return;
+    actions.push({
+      kind: 'run', trigger,
+      inputs: isSpec ? { slots: 0, issue, pr: pull.number } : { issue, pr: pull.number },
+      key: key(...keyParts), reason,
+    });
+  };
+  const answeredHumanComments = (comments: Comment[], replyAuthor: (author: string) => boolean) =>
+    comments.filter(comment => config.humans.includes(comment.author) && /@sdd\b/i.test(comment.body)
+      && !comments.some(reply => replyAuthor(reply.author) && reply.createdAt > comment.createdAt));
+  const linked = new Set(state.pulls.map(pull => closedIssue(pull.body)).filter((number): number is number => number !== undefined));
+
   for (const pull of state.pulls) {
-    if (pull.labels.includes(LABELS.human)) continue;
+    const isSpec = specPull(pull);
     const issue = closedIssue(pull.body) ?? 0;
-    if (pull.draft) {
-      // The developer opens a draft when it starts and marks it ready when done: a draft that has not moved for
-      // stale_hours lost its run.
-      const idle = (state.now.getTime() - Date.parse(pull.updatedAt)) / 3_600_000;
-      if (idle >= config.stale_hours) {
-        retry('pr', pull.number, { issue, pr: pull.number }, pull.comments, pull.resetAt, `made no progress for ${Math.floor(idle)} h`);
+    const resumedForImage = imageResume && pull.labels.includes(LABELS.factory) && pull.labels.includes(LABELS.env);
+    const accepted = isSpec && (acceptedByHuman(pull.comments, config.humans)
+      || acceptedByHuman(pull.issueComments ?? [], config.humans));
+    const pending = answeredHumanComments(pull.comments, author => author === pull.author);
+    const requests = pending.filter(comment => !ACCEPT_ONLY.test(comment.body));
+    const all = markers(pull, config);
+    const head = all.filter(marker => marker.sha === pull.headSha).at(-1);
+    const mergeable = config.merge === 'auto' && pull.checks === 'pass' && pull.mergeable === 'clean';
+
+    if (pull.labels.includes(LABELS.human) && !resumedForImage) {
+      // A person's `@sdd` request resumes the pull request. An acceptance only merges an approved specification
+      // pull request that waits for it; any other stop keeps waiting, so a stop is never re-announced each tick.
+      const acceptedMerge = !requests.length && accepted && !pull.draft && head?.verdict === 'approve' && mergeable;
+      if (!requests.length && !acceptedMerge) continue;
+      actions.push({
+        kind: 'label', target: 'pr', number: pull.number, add: [], remove: [LABELS.human],
+        reason: `#${pull.number}: ${requests.length ? 'request from a person' : 'accepted by a person'}`,
+      });
+      if (acceptedMerge) {
+        actions.push({ kind: 'merge', pr: pull.number, reason: `#${pull.number}: approved and accepted, checks passed` });
+        continue;
       }
+    }
+    if (requests.length) {
+      const last = requests.at(-1)!;
+      developerRun(pull, issue, `#${pull.number}: request from ${last.author}`, ['comment', pull.number, last.id]);
       continue;
     }
-    const all = markers(pull, config);
-    const head = all.filter(m => m.sha === pull.headSha).at(-1);
-    const pending = pull.comments.filter(c => config.humans.includes(c.author) && /@sdd\b/i.test(c.body)
-      && !pull.comments.some(r => r.author === pull.author && r.createdAt > c.createdAt));
-
-    if (pending.length) {
-      if (state.image !== 'stale') {
-        const last = pending.at(-1)!;
-        actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
-          key: key('comment', pull.number, last.id), reason: `#${pull.number}: request from ${last.author}` });
+    if (pull.draft) {
+      const idle = (state.now.getTime() - Date.parse(pull.updatedAt)) / 3_600_000;
+      if (idle >= config.stale_hours) {
+        const inputs: Record<string, number> = isSpec
+          ? { slots: 0, issue, pr: pull.number } : { issue, pr: pull.number };
+        retry('pr', pull.number, inputs, isSpec ? config.triggers.plan : config.triggers.deliver,
+          pull.comments, pull.resetAt, `made no progress for ${Math.floor(idle)} h`);
       }
       continue;
     }
     if (pull.mergeable === 'conflict' || pull.mergeable === 'behind') {
-      if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
-        key: key('rebase', pull.number, short(pull.headSha)), reason: `#${pull.number}: ${pull.mergeable === 'conflict' ? 'conflicts with' : 'is behind'} the base branch` });
+      developerRun(pull, issue,
+        `#${pull.number}: ${pull.mergeable === 'conflict' ? 'conflicts with' : 'is behind'} the base branch`,
+        ['rebase', pull.number, short(pull.headSha)]);
       continue;
     }
+
     if (!head) {
-      if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
-        key: key('review', pull.number, short(pull.headSha)), reason: `#${pull.number}: head ${short(pull.headSha)} not reviewed` });
+      if (state.image !== 'stale') actions.push({
+        kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
+        key: key('review', pull.number, short(pull.headSha)),
+        reason: `#${pull.number}: head ${short(pull.headSha)} not reviewed`,
+      });
       continue;
     }
     if (head.verdict === 'approve') {
-      if (config.merge === 'auto' && pull.checks === 'pass' && pull.mergeable === 'clean') {
+      const decisionClass = isSpec ? head.class ?? 'rule' : undefined;
+      const autonomous = !isSpec || ((decisionClass === 'structure' || decisionClass === 'completion')
+        && config.autonomy[decisionClass] === 'auto');
+      if (isSpec && !accepted && (!autonomous || config.merge !== 'auto')) {
+        actions.push({
+          kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
+          reason: `#${pull.number}: spec change class ${decisionClass} needs human approval`,
+        });
+        const why = decisionClass === 'rule' ? 'decides a product rule'
+          : config.merge !== 'auto' ? 'waits for you because `merge` is "human"'
+            : `is \`${decisionClass}\`, and \`autonomy.${decisionClass}\` is "human"`;
+        actions.push({
+          kind: 'comment', target: 'pr', number: pull.number,
+          body: `The reviewer approved this specification change; it ${why}. Merge it, or comment \`@sdd accept\`, \`@sdd option N\` or \`@sdd <instructions>\`.`,
+        });
+        continue;
+      }
+      if (mergeable) {
         actions.push({ kind: 'merge', pr: pull.number, reason: `#${pull.number}: approved, checks passed` });
-        if (issue) actions.push({ kind: 'label', target: 'issue', number: issue, add: [], remove: [LABELS.inProgress], reason: `#${issue}: delivered` });
+        if (issue) actions.push({
+          kind: 'label', target: 'issue', number: issue, add: [], remove: [LABELS.inProgress],
+          reason: `#${issue}: delivered`,
+        });
       } else if (pull.checks === 'fail') {
-        actions.push({ kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
-          reason: `#${pull.number}: approved but checks failed` });
-        actions.push({ kind: 'comment', target: 'pr', number: pull.number,
-          body: 'The reviewer approved this commit but required checks failed. Fix the checks or comment `@sdd` with instructions, then remove `sdd:needs-human`.' });
+        actions.push({
+          kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
+          reason: `#${pull.number}: approved but checks failed`,
+        });
+        actions.push({
+          kind: 'comment', target: 'pr', number: pull.number,
+          body: 'The reviewer approved this commit but required checks failed. Fix the checks or comment `@sdd` with instructions, then remove `sdd:needs-human`.',
+        });
       }
       continue;
     }
-    const answer = pull.comments.filter(c => c.author === pull.author && c.body.match(FIXED)?.[1] === pull.headSha).at(-1);
+
+    const answer = pull.comments.filter(comment => comment.author === pull.author
+      && comment.body.match(FIXED)?.[1] === pull.headSha).at(-1);
     if (answer && answer.createdAt > head.at) {
-      if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
-        key: key('review', pull.number, short(pull.headSha), answer.id), reason: `#${pull.number}: developer answered the review` });
+      if (state.image !== 'stale') actions.push({
+        kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
+        key: key('review', pull.number, short(pull.headSha), answer.id),
+        reason: `#${pull.number}: developer answered the review`,
+      });
       continue;
     }
-    const rounds = all.filter(m => m.verdict === 'changes').length;
+    const rounds = all.filter(marker => marker.verdict === 'changes').length;
     if (rounds > config.max_review_rounds) {
-      actions.push({ kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
-        reason: `#${pull.number}: ${rounds} change requests` });
-      actions.push({ kind: 'comment', target: 'pr', number: pull.number,
-        body: `The factory stopped after ${rounds} change requests. Decide how to proceed (comment \`@sdd\` with instructions), then remove \`sdd:needs-human\`.` });
+      actions.push({
+        kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
+        reason: `#${pull.number}: ${rounds} change requests`,
+      });
+      actions.push({
+        kind: 'comment', target: 'pr', number: pull.number,
+        body: `The factory stopped after ${rounds} change requests. Decide how to proceed (comment \`@sdd\` with instructions), then remove \`sdd:needs-human\`.`,
+      });
       continue;
     }
-    if (state.image !== 'stale') actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue, pr: pull.number },
-      key: key('fix', pull.number, short(pull.headSha), rounds), reason: `#${pull.number}: changes requested on ${short(pull.headSha)}` });
+    developerRun(pull, issue, `#${pull.number}: changes requested on ${short(pull.headSha)}`,
+      ['fix', pull.number, short(pull.headSha), rounds]);
   }
 
-  const linked = new Set(state.pulls.map(p => closedIssue(p.body)).filter((n): n is number => n !== undefined));
-  const open = new Set(state.issues.map(i => i.number));
-  const busy = state.issues.filter(i => i.labels.includes(LABELS.inProgress) && !i.labels.includes(LABELS.human));
+  const open = new Set(state.issues.map(issue => issue.number));
+  const busy = state.issues.filter(issue => issue.labels.includes(LABELS.inProgress)
+    && (!issue.labels.includes(LABELS.human) || resumedIssues.has(issue.number)));
   for (const issue of busy) {
-    // The developer opens a draft pull request right after it starts; none after start_minutes means the run
-    // never started or died.
     const idle = (state.now.getTime() - Date.parse(issue.updatedAt)) / 3_600_000;
     if (!linked.has(issue.number) && idle * 60 >= config.start_minutes) {
-      retry('issue', issue.number, { issue: issue.number, pr: 0 }, issue.comments ?? [], issue.resetAt,
-        `opened no pull request within ${Math.floor(idle * 60)} min`);
+      retry('issue', issue.number, { issue: issue.number, pr: 0 }, config.triggers.deliver,
+        issue.comments ?? [], issue.resetAt, `opened no pull request within ${Math.floor(idle * 60)} min`);
     }
   }
+
   let slots = config.max_parallel - busy.length;
+  const invalidReady = new Set<number>();
   const ready = state.issues
-    .filter(i => i.labels.includes(LABELS.ready) && !i.labels.includes(LABELS.inProgress) && !i.labels.includes(LABELS.human))
+    .filter(issue => issue.labels.includes(LABELS.ready) && !issue.labels.includes(LABELS.inProgress))
     .sort((a, b) => a.number - b.number);
+  const knownCriteria = new Set(state.criteriaIds ?? []);
+  for (const issue of ready) {
+    const unknown = criteriaOf(issue.body).filter(id => !knownCriteria.has(id));
+    if (!hasBlocksLine(issue.body) && !unknown.length) continue;
+    invalidReady.add(issue.number);
+    actions.push({
+      kind: 'label', target: 'issue', number: issue.number, add: [LABELS.human], remove: [LABELS.ready],
+      reason: `#${issue.number}: question or unknown acceptance criteria`,
+    });
+    actions.push({
+      kind: 'comment', target: 'issue', number: issue.number,
+      body: `This is a question, not a work item, so it was not started. Reply with \`@sdd accept\` to take the recommended option, \`@sdd option N\` to choose another option, or \`@sdd <instructions>\` to explain what you need.`
+        + (unknown.length ? ` Unknown Criteria IDs: ${unknown.join(', ')}.` : ''),
+    });
+  }
   if (state.image !== 'stale') for (const issue of ready) {
     if (slots <= 0) break;
-    const waiting = dependencies(issue.body).filter(d => open.has(d) || !state.closed.has(d));
+    if (invalidReady.has(issue.number) || issue.labels.includes(LABELS.human) && !resumedIssues.has(issue.number)
+      || issue.labels.includes(LABELS.specGap)) continue;
+    const waiting = dependencies(issue.body).filter(dependency => open.has(dependency) || !state.closed.has(dependency));
     if (waiting.length) continue;
     slots--;
-    actions.push({ kind: 'run', trigger: config.triggers.deliver, inputs: { issue: issue.number, pr: 0 },
-      key: `deliver-${issue.number}-${Date.parse(issue.updatedAt)}`, reason: `#${issue.number}: ready` });
-    actions.push({ kind: 'label', target: 'issue', number: issue.number, add: [LABELS.inProgress], remove: [LABELS.ready],
-      reason: `#${issue.number}: started` });
+    actions.push({
+      kind: 'run', trigger: config.triggers.deliver, inputs: { issue: issue.number, pr: 0 },
+      key: `deliver-${issue.number}-${Date.parse(issue.updatedAt)}`, reason: `#${issue.number}: ready`,
+    });
+    actions.push({
+      kind: 'label', target: 'issue', number: issue.number, add: [LABELS.inProgress], remove: [LABELS.ready],
+      reason: `#${issue.number}: started`,
+    });
   }
 
-  if (config.plan === 'auto' && config.triggers.plan && state.work?.testsConfigured && state.head) {
+  const answeredQuestionIssues = new Set<number>();
+  if (config.triggers.plan && state.image !== 'stale') {
+    const linkedSpecIssues = new Set(state.pulls.filter(pull => pull.labels.includes(LABELS.factory)
+      && pull.labels.includes(LABELS.spec)).map(pull => closedIssue(pull.body))
+      .filter((number): number is number => number !== undefined));
+    for (const issue of state.issues.filter(gathersQuestionComments)) {
+      const pending = answeredHumanComments(issue.comments ?? [], author => author.endsWith('[bot]'));
+      const request = pending.filter(comment => !ACCEPT_ONLY.test(comment.body)
+        || !linkedSpecIssues.has(issue.number)).at(-1);
+      if (request) {
+        answeredQuestionIssues.add(issue.number);
+        actions.push({
+          kind: 'run', trigger: config.triggers.plan,
+          inputs: { slots: 0, issue: issue.number, pr: 0 },
+          key: key('answer', issue.number, request.id),
+          reason: `#${issue.number}: answer from ${request.author}`,
+        });
+      }
+    }
+  }
+
+  if (config.triggers.plan) {
+    const gaps = state.issues.filter(issue => issue.labels.includes(LABELS.specGap)
+      && !linked.has(issue.number) && !answeredQuestionIssues.has(issue.number));
     const room = planSlots(state, config);
-    const todo = unplanned(state.issues, state.work);
-    const owed = todo.changes.length + todo.requirements.length;
-    if (room > 0 && owed) {
-      actions.push({ kind: 'run', trigger: config.triggers.plan, inputs: { slots: room }, key: key('plan', short(state.head)),
-        reason: `main ${short(state.head)}: ${todo.changes.length} changes and ${todo.requirements.length} requirements without an issue` });
+    const todo = state.work && unplanned(state.issues, state.work, config.max_slice_criteria, state.pulls);
+    const owed = todo ? todo.changes.length + todo.requirements.length : 0;
+    const plannedWork = config.plan === 'auto' && room > 0 && owed > 0
+      && state.work?.testsConfigured && state.head;
+    if (plannedWork || gaps.length) {
+      const head = state.head ? short(state.head) : 'no-main';
+      const gapKey = gaps.length ? ['gaps', ...gaps.map(issue => issue.number)] : [];
+      actions.push({
+        kind: 'run', trigger: config.triggers.plan, inputs: { slots: room },
+        key: key('plan', head, ...gapKey),
+        reason: gaps.length
+          ? `${gaps.length} specification gap(s); ${todo?.changes.length ?? 0} changes and ${todo?.requirements.length ?? 0} requirements unplanned`
+          : `main ${head}: ${todo!.changes.length} changes and ${todo!.requirements.length} requirements without an issue`,
+      });
     }
   }
   return actions;
@@ -464,6 +703,13 @@ type RestComment = { node_id: string; user: { login: string } | null; body: stri
 type RestEvent = { event?: string; label?: { name: string }; created_at?: string };
 type GhCheck = { status?: string; conclusion?: string; state?: string };
 
+function issueComments(cwd: string, number: number): Comment[] {
+  return (JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/issues/${number}/comments`, '--paginate', '--slurp')) as RestComment[][])
+    .flat().map(comment => ({
+      id: comment.node_id, author: comment.user?.login ?? '', body: comment.body ?? '', createdAt: comment.created_at,
+    }));
+}
+
 export function checksOf(rollup: GhCheck[]): Checks {
   if (!rollup.length) return 'none';
   const results = rollup.map(c => (c.conclusion || c.state || '').toUpperCase());
@@ -483,10 +729,16 @@ export function gather(cwd: string, now = new Date(), work = false): State {
   const issues = new Map<number, Issue>(list.map(i => [i.number, {
     number: i.number, title: i.title, labels: i.labels.map(l => l.name), body: i.body, updatedAt: i.updatedAt,
   }]));
-  // Comments come from the REST API, which names an App's bot `<slug>[bot]`: no person can take that login,
-  // so a review marker cannot be forged by a user who registers the App's slug as a username.
-  const comments = (n: number): Comment[] => (JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/issues/${n}/comments`, '--paginate', '--slurp')) as RestComment[][])
-    .flat().map(c => ({ id: c.node_id, author: c.user?.login ?? '', body: c.body ?? '', createdAt: c.created_at }));
+  const commentCache = new Map<number, Comment[]>();
+  const comments = (number: number) => {
+    let value = commentCache.get(number);
+    if (!value) {
+      value = issueComments(cwd, number);
+      commentCache.set(number, value);
+    }
+    return value;
+  };
+  // REST comments preserve the bot's `[bot]` author suffix for issue-answer tracking.
   /** When `label` was last added (`labeled`) or removed (`unlabeled`) on the issue or pull request. */
   const lastLabelEvent = (n: number, event: 'labeled' | 'unlabeled', label: string) =>
     (JSON.parse(gh(cwd, 'api', `repos/{owner}/{repo}/issues/${n}/timeline`, '--paginate', '--slurp')) as RestEvent[][])
@@ -522,6 +774,8 @@ export function gather(cwd: string, now = new Date(), work = false): State {
         : p.mergeStateStatus === 'BEHIND' ? 'behind' : p.mergeable === 'MERGEABLE' ? 'clean' : 'unknown',
       author: p.author.is_bot ? p.author.login.replace(/^app\//, '') + '[bot]' : p.author.login,
       labels: p.labels.map(l => l.name), body: p.body, checks, comments: comments(p.number),
+      ...(p.labels.some(label => label.name === LABELS.spec) && closedIssue(p.body)
+        ? { issueComments: comments(closedIssue(p.body)!) } : {}),
       ...(p.isDraft ? { resetAt: lastLabelEvent(p.number, 'unlabeled', LABELS.human) } : {}),
     };
   });
@@ -529,9 +783,10 @@ export function gather(cwd: string, now = new Date(), work = false): State {
   // the issue was last started.
   const linked = new Set(pulls.map(p => closedIssue(p.body)));
   for (const issue of issues.values()) {
-    if (!issue.labels.includes(LABELS.inProgress) || issue.labels.includes(LABELS.human) || linked.has(issue.number)) continue;
-    issue.comments = comments(issue.number);
-    issue.resetAt = lastLabelEvent(issue.number, 'labeled', LABELS.inProgress);
+    const retryable = issue.labels.includes(LABELS.inProgress) && !issue.labels.includes(LABELS.human)
+      && !linked.has(issue.number);
+    if (retryable) issue.resetAt = lastLabelEvent(issue.number, 'labeled', LABELS.inProgress);
+    if (retryable || gathersQuestionComments(issue)) issue.comments = comments(issue.number);
   }
   const closed = new Set<number>();
   const ready = [...issues.values()].filter(i => i.labels.includes(LABELS.ready));
@@ -545,6 +800,14 @@ export function gather(cwd: string, now = new Date(), work = false): State {
     issues: allIssues, pulls, closed, now, image: imageStateFor(cwd),
     notice: allIssues.find(issue => issue.title === IMAGE_NOTICE),
   };
+  const needsCriteria = allIssues.some(issue => issue.labels.includes(LABELS.ready)
+    && /^\s*Criteria:/im.test(issue.body));
+  if (needsCriteria) {
+    const ids = JSON.parse(run(process.execPath, [join(cwd, '.sdd/sdd.ts'), 'ids'], cwd)) as {
+      requirements: string[]; criteria: string[];
+    };
+    state.criteriaIds = ids.criteria;
+  }
   if (work) {
     state.work = JSON.parse(run(process.execPath, [join(cwd, '.sdd/sdd.ts'), 'gaps'], cwd)) as Work;
     state.head = run('git', ['rev-parse', 'HEAD'], cwd).trim();
@@ -827,7 +1090,7 @@ export function doctor(root: string, runTests = false): DoctorResult {
   } catch (error) {
     triggerReadError = errorText(error);
   }
-  const required = ['sdd-deliver.yml', 'sdd-review.yml', 'sdd-plan.yml', 'sdd-dispatch.yml'];
+  const required = ['sdd-deliver.yml', 'sdd-review.yml', 'sdd-dispatch.yml'];
   check('trigger-placeholders', 'Replace every REPLACE_* value in .paseo/triggers/*.yml.', () => {
     if (triggerReadError) throw new Error(triggerReadError);
     const missing = required.filter(name => !triggerFiles[name]);
@@ -965,6 +1228,35 @@ export function sinceTimestamp(value: string, now = Date.now()) {
   return now - amount * units[match[2].toLowerCase()];
 }
 
+function decisions(root: string, since = '7d', now = Date.now()) {
+  const config = readConfig(root);
+  const cutoff = new Date(sinceTimestamp(since, now)).toISOString().slice(0, 10);
+  const merged = JSON.parse(gh(root, 'pr', 'list', '--state', 'merged', '--label', LABELS.spec,
+    '--search', `merged:>=${cutoff}`, '--limit', '1000', '--json', 'number,title,url,mergedAt,author')) as {
+      number: number; title: string; url: string; mergedAt: string; author: { login: string; is_bot?: boolean };
+    }[];
+  const accepted = merged.map(pull => {
+    const author = pull.author.is_bot ? pull.author.login.replace(/^app\//, '') + '[bot]' : pull.author.login;
+    return {
+      number: pull.number, title: pull.title, url: pull.url, mergedAt: pull.mergedAt,
+      class: lastApprovedClass(issueComments(root, pull.number), author, config.humans),
+    };
+  });
+  const openPulls = JSON.parse(gh(root, 'pr', 'list', '--state', 'open', '--label', LABELS.factory, '--label', LABELS.spec,
+    '--limit', '1000', '--json', 'number,title,url')) as { number: number; title: string; url: string }[];
+  const openQuestions = JSON.parse(gh(root, 'issue', 'list', '--state', 'open', '--label', LABELS.human,
+    '--limit', '1000', '--json', 'number,title,body,labels')) as {
+      number: number; title: string; body: string; labels: { name: string }[];
+    }[];
+  return {
+    since, merged: accepted, openSpecPulls: openPulls,
+    questions: openQuestions.filter(issue => isQuestionIssue({
+      number: issue.number, title: issue.title, body: issue.body, labels: issue.labels.map(label => label.name),
+      updatedAt: '',
+    })).map(issue => ({ number: issue.number, title: issue.title, blocks: blockedOf(issue.body) })),
+  };
+}
+
 type StatsBucket = {
   folder?: string; model?: string; provider?: string; timestamp?: number;
   totalRequests?: number; successfulRequests?: number; failedRequests?: number;
@@ -1056,7 +1348,7 @@ function readWatchSnapshot(root: string, repository: WatchRepository): WatchSnap
   const query = `query($owner:String!,$name:String!){
     repository(owner:$owner,name:$name){
       defaultBranchRef{target{oid}}
-      issues(states:OPEN,first:100){nodes{number labels(first:100){nodes{name}}}}
+      issues(states:OPEN,first:100){nodes{number labels(first:100){nodes{name}} comments(first:100){nodes{author{login}}}}}
       pullRequests(states:OPEN,first:100){nodes{number headRefOid isDraft labels(first:100){nodes{name}} comments(first:100){nodes{author{login}}}}}
     }
   }`;
@@ -1064,7 +1356,10 @@ function readWatchSnapshot(root: string, repository: WatchRepository): WatchSnap
     errors?: { message: string }[];
     data: { repository: {
       defaultBranchRef: { target: { oid: string } };
-      issues: { nodes: { number: number; labels: { nodes: { name: string }[] } }[] };
+      issues: { nodes: {
+        number: number; labels: { nodes: { name: string }[] };
+        comments: { nodes: { author: { login: string } | null }[] };
+      }[] };
       pullRequests: { nodes: {
         number: number; headRefOid: string; isDraft: boolean; labels: { nodes: { name: string }[] };
         comments: { nodes: { author: { login: string } | null }[] };
@@ -1075,7 +1370,10 @@ function readWatchSnapshot(root: string, repository: WatchRepository): WatchSnap
   const data = response.data.repository;
   return {
     head: data.defaultBranchRef.target.oid,
-    issues: data.issues.nodes.map(issue => ({ number: issue.number, labels: issue.labels.nodes.map(label => label.name) })),
+    issues: data.issues.nodes.map(issue => ({
+      number: issue.number, labels: issue.labels.nodes.map(label => label.name),
+      comments: issue.comments.nodes.map(comment => ({ author: comment.author?.login ?? '' })),
+    })),
     pulls: data.pullRequests.nodes.filter(pull => pull.labels.nodes.some(label => label.name === LABELS.factory))
       .map(pull => ({
         number: pull.number, headSha: pull.headRefOid, draft: pull.isDraft,
@@ -1301,6 +1599,7 @@ const USAGE = `factory COMMAND (run from the product root)
   sdd-update [--ref T] [--from O/R] [--dry-run]  open a manual SDD update pull request
   status                 work items and factory pull requests as JSON
   unplanned              work main owes that no open issue names yet, and free planning slots
+  decisions [--since 7d] show merged spec decisions and open items waiting for a person
   labels                 create or update the factory labels on GitHub
   profiles [--config P]  merge .paseo/profiles.json into the Paseo daemon config`;
 
@@ -1345,7 +1644,7 @@ export function main(argv = process.argv.slice(2)) {
     if (command === 'status') {
       const config = readConfig(root);
       const state = gather(root, new Date(), config.plan === 'auto');
-      const todo = state.work && unplanned(state.issues, state.work);
+      const todo = state.work && unplanned(state.issues, state.work, config.max_slice_criteria, state.pulls);
       console.log(JSON.stringify({
         issues: state.issues.filter(i => i.labels.some(l => l.startsWith('sdd:'))).map(i => ({ number: i.number, labels: i.labels })),
         pulls: state.pulls.map(p => ({ number: p.number, issue: closedIssue(p.body), labels: p.labels, checks: p.checks, head: p.headSha.slice(0, 12) })),
@@ -1355,8 +1654,17 @@ export function main(argv = process.argv.slice(2)) {
       return 0;
     }
     if (command === 'unplanned') {
+      const config = readConfig(root);
       const state = gather(root, new Date(), true);
-      console.log(JSON.stringify({ slots: planSlots(state, readConfig(root)), ...unplanned(state.issues, state.work!) }));
+      console.log(JSON.stringify({
+        slots: planSlots(state, config),
+        ...unplanned(state.issues, state.work!, config.max_slice_criteria, state.pulls),
+      }));
+      return 0;
+    }
+    if (command === 'decisions') {
+      const at = rest.indexOf('--since');
+      console.log(JSON.stringify(decisions(root, at >= 0 ? rest[at + 1] : '7d'), null, 2));
       return 0;
     }
     if (command === 'tick') {

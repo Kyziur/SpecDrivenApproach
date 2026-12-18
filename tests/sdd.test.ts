@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { git, metadata, saveMetadata, catalogOf } from '../template/.sdd/core.ts';
 import { checkCommand, finish, gaps, newChange, rebase, status, ci, examplesCommand } from '../template/.sdd/lifecycle.ts';
-import { find, show, validate } from '../template/.sdd/sdd.ts';
+import { find, show, validate, ids as livingIds } from '../template/.sdd/sdd.ts';
+import { specDiff } from '../template/.sdd/specdiff.ts';
 import { parseSpec, buildCatalog, checkContinuity, sameRequirements } from '../template/.sdd/requirements.ts';
 import { nextId } from '../template/.sdd/history.ts';
 import { parseReport, evaluate } from '../template/.sdd/evidence.ts';
@@ -106,6 +107,13 @@ function fixture(options: Options = {}) {
 }
 
 const ids = (list?: { items: { id: string }[] }) => (list?.items ?? []).map(x => x.id);
+
+function writeSpecDelta(root: string, change: string, source: string) {
+  const path = join(root, `openspec/changes/${change}/specs/loan-policy/spec.md`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, source);
+  return path;
+}
 
 /** A rule that existed before SDD tests were written: legacy, untested. */
 function legacyRule(root: string, extra = '') {
@@ -561,6 +569,155 @@ test('rebase reopens a change already archived on the branch and restores base s
 });
 
 /* ---------- discovery ---------- */
+
+test('sdd ids returns living IDs only', () => {
+  const f = fixture();
+  const before = livingIds(f.root);
+  writeSpecDelta(f.root, 'new-capability', `## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-FR-010] Additional rule
+The system SHALL retain another rule.
+
+#### Scenario: [LOAN-AC-010] Additional criterion
+- **WHEN** the rule is used
+- **THEN** it is retained
+`);
+  assert.deepEqual(livingIds(f.root), before);
+  assert(!before.requirements.includes('LOAN-FR-010'));
+  assert(!before.criteria.includes('LOAN-AC-010'));
+});
+
+test('spec-diff classifies unchanged requirements and scenarios moved between active changes', () => {
+  const f = fixture();
+  f.command('checkout', '-q', 'main');
+  const source = `## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-FR-010] Additional rule
+The system SHALL retain another rule.
+
+#### Scenario: [LOAN-AC-010] First criterion
+- **WHEN** the first case occurs
+- **THEN** it is retained
+
+#### Scenario: [LOAN-AC-011] Second criterion
+- **WHEN** the second case occurs
+- **THEN** it is retained
+`;
+  const from = writeSpecDelta(f.root, 'first-change', source);
+  f.commit('base active delta');
+  writeSpecDelta(f.root, 'second-change', source);
+  rmSync(from);
+  const result = specDiff(f.root);
+  assert.equal(result.class, 'structure');
+  assert.deepEqual(result.moved.map(item => item.id), ['LOAN-AC-010', 'LOAN-AC-011', 'LOAN-FR-010']);
+  assert.deepEqual(result.reasons, []);
+  assert.equal(result.files.length, 2);
+});
+
+test('spec-diff classifies added scenarios and examples-table edits as completion', () => {
+  const f = fixture();
+  f.command('checkout', '-q', 'main');
+  const base = `## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-FR-010] Additional rule
+The system SHALL retain another rule.
+
+#### Scenario: [LOAN-AC-010] First criterion
+- **WHEN** the first case occurs
+- **THEN** it is retained
+`;
+  writeSpecDelta(f.root, 'complete-change', base);
+  f.commit('base active delta');
+  const completed = base.replace('- **THEN** it is retained\n', `- **THEN** it is retained
+
+| Input | Result |
+| --- | --- |
+| first | retained |
+`) + `
+#### Scenario: [LOAN-AC-011] Second criterion
+- **WHEN** the second case occurs
+- **THEN** it is retained
+`;
+  writeSpecDelta(f.root, 'complete-change', completed);
+  const result = specDiff(f.root);
+  assert.equal(result.class, 'completion');
+  assert.deepEqual(result.added, [{ id: 'LOAN-AC-011', at: 'openspec/changes/complete-change/specs/loan-policy/spec.md' }]);
+  assert.deepEqual(result.modified, [{ id: 'LOAN-AC-010', at: 'openspec/changes/complete-change/specs/loan-policy/spec.md' }]);
+});
+
+test('spec-diff reports rule reasons for removed scenarios, living specs, and vision outside the capability map', () => {
+  const f = fixture();
+  f.command('checkout', '-q', 'main');
+  const delta = `## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-FR-010] Additional rule
+The system SHALL retain another rule.
+
+#### Scenario: [LOAN-AC-010] First criterion
+- **WHEN** the first case occurs
+- **THEN** it is retained
+
+#### Scenario: [LOAN-AC-011] Second criterion
+- **WHEN** the second case occurs
+- **THEN** it is retained
+`;
+  const path = writeSpecDelta(f.root, 'rule-change', delta);
+  f.commit('base active delta');
+  const removedScenario = delta.indexOf('#### Scenario: [LOAN-AC-011]');
+  assert.notEqual(removedScenario, -1);
+  writeFileSync(path, delta.slice(0, removedScenario));
+  const removal = specDiff(f.root);
+  assert.equal(removal.class, 'rule');
+  assert(removal.removed.some(item => item.id === 'LOAN-AC-011'));
+  assert(removal.reasons.some(reason => reason.includes('LOAN-AC-011')));
+
+  writeFileSync(path, delta);
+  const liveBefore = read(f.spec);
+  writeFileSync(f.spec, liveBefore.replace('## Purpose', '## Purpose adjusted'));
+  const living = specDiff(f.root);
+  assert.equal(living.class, 'rule');
+  assert(living.reasons.some(reason => reason.includes('living specification')));
+
+  writeFileSync(f.spec, liveBefore);
+  const vision = join(f.root, 'docs/product/vision.md');
+  const visionBase = read(vision);
+  writeFileSync(vision, visionBase
+    .replace('State the user problem and why it matters.', 'Changed product problem')
+    .replace('List business processes or areas, never software modules.', 'loan-policy'));
+  f.command('add', '-f', 'docs/product/vision.md');
+  const outside = specDiff(f.root);
+  assert.equal(outside.class, 'rule');
+  assert(outside.reasons.some(reason => reason.includes('outside ## Capability map')));
+
+  writeFileSync(vision, visionBase.replace('List business processes or areas, never software modules.', 'another capability'));
+  const capabilityMap = specDiff(f.root);
+  assert.equal(capabilityMap.class, 'structure', JSON.stringify(capabilityMap));
+  assert.deepEqual(capabilityMap.reasons, []);
+});
+
+test('validate warns when an active change exceeds max_slice_criteria', () => {
+  const f = fixture();
+  const factoryPath = join(f.root, '.sdd/factory.json');
+  const factory = JSON.parse(read(factoryPath));
+  factory.max_slice_criteria = 1;
+  writeFileSync(factoryPath, JSON.stringify(factory));
+  writeSpecDelta(f.root, 'oversized-change', `## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-FR-010] Additional rule
+The system SHALL retain another rule.
+
+#### Scenario: [LOAN-AC-010] First criterion
+- **WHEN** the first case occurs
+- **THEN** it is retained
+
+#### Scenario: [LOAN-AC-011] Second criterion
+- **WHEN** the second case occurs
+- **THEN** it is retained
+`);
+  const warnings = validate(f.root).warnings;
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /^oversized-change: 2 acceptance criteria, more than 1/);
+});
 
 test('find, show and validate return business metadata in small pieces', () => {
   const f = fixture();
