@@ -4,6 +4,8 @@
   },
   "scripts": {
     "sdd-check": { "command": "node .sdd/sdd.ts check" },
-    "sdd-tick": { "command": "node .sdd/factory.ts tick" }
+    "sdd-tick": { "command": "node .sdd/factory.ts tick" },
+    "sdd-watch": { "command": "node .sdd/factory.ts watch" },
+    "sdd-update": { "command": "node .sdd/factory.ts sdd-update" }
   }
 }

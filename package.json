@@ -21,6 +21,7 @@
     "test": "node --test tests/sdd.test.ts tests/factory.test.ts",
     "typecheck": "tsc --noEmit",
     "init": "node bin/sdd.mjs init",
+    "known-templates": "node scripts/known-templates.mjs",
     "test:package": "node tests/package-smoke.mjs"
   },
   "dependencies": {

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { changeOf, checksOf, closedIssue, criteriaOf, dependencies, LABELS, plan } from '../template/.sdd/factory.ts';
-import type { Action, Comment, Config, Issue, Pull, State, Work } from '../template/.sdd/factory.ts';
+import {
+  buildSddUpdateBody, changeOf, checksOf, closedIssue, costReport, criteriaOf, dependencies, imageState,
+  LABELS, plan, roleForFolder, sddUpdateDecision, watchFingerprint, upgradeDecision,
+} from '../template/.sdd/factory.ts';
+import type { Action, Comment, Config, Issue, Pull, State, WatchSnapshot, Work } from '../template/.sdd/factory.ts';
 
 const BOT = 'factory-bot';
 const HEAD = 'a'.repeat(40);
@@ -19,8 +22,9 @@ const pull = (over: Partial<Pull> = {}): Pull => ({
   number: 10, author: BOT, headSha: HEAD, draft: false, updatedAt: '2026-12-06T11:00:00Z', mergeable: 'clean', labels: [LABELS.factory],
   body: 'Closes #3\nChange: raise-loan-limit', comments: [], checks: 'pass', ...over,
 });
-const issue = (number: number, labels: string[], body = '', updatedAt = '2026-12-06T11:00:00Z'): Issue => ({ number, labels, body, updatedAt });
-const state = (over: Partial<State> = {}): State => ({ issues: [], pulls: [], closed: new Set(), now, ...over });
+const issue = (number: number, labels: string[], body = '', updatedAt = '2026-12-06T11:00:00Z', title = ''): Issue =>
+  ({ number, title, labels, body, updatedAt });
+const state = (over: Partial<State> = {}): State => ({ issues: [], pulls: [], closed: new Set(), now, image: 'unknown', ...over });
 const runs = (actions: Action[]) => actions.filter(a => a.kind === 'run').map(a => a.kind === 'run' ? `${a.trigger} ${JSON.stringify(a.inputs)}` : '');
 
 test('parses work-item links from issue and pull request bodies', () => {
@@ -207,4 +211,131 @@ test('factory OMP settings: SDD defaults, overridden by the product, records mer
   assert.equal(settings['task.maxRuntimeMs'], 600000);
   assert.deepEqual(settings['task.agentModelOverrides'], daemon.DEFAULTS['task.agentModelOverrides']);
   assert.deepEqual(daemon.effectiveSettings({ list: ['a'] }, { list: ['b'] }), { list: ['b'] });
+});
+test('a stale daemon image blocks deliver and review runs but still permits planning and merging', () => {
+  const planning: Config = { ...config, plan: 'auto', triggers: { ...config.triggers, plan: 'sdd-plan' } };
+  const work: Work = {
+    testsConfigured: true, changes: [{ change: 'raise-loan-limit', criteria: [] }], requirements: [],
+  };
+  const actions = plan(state({
+    image: 'stale',
+    issues: [issue(1, [LABELS.ready])],
+    pulls: [
+      pull(),
+      pull({ number: 11, comments: [review(HEAD, 'changes', '2026-12-06T11:00:00Z')] }),
+      pull({ number: 12, comments: [comment('owner', '@sdd please adjust', '2026-12-06T11:00:00Z')] }),
+      pull({ number: 13, mergeable: 'conflict' }),
+    ],
+    work, head: HEAD,
+  }), planning);
+  assert.deepEqual(runs(actions), ['sdd-plan {"slots":3}']);
+  const staleRetries = plan(state({
+    image: 'stale',
+    issues: [issue(2, [LABELS.inProgress], '', '2026-12-06T11:00:00Z')],
+    pulls: [pull({ draft: true, updatedAt: '2026-12-06T05:00:00Z' })],
+  }), config);
+  assert.deepEqual(runs(staleRetries), []);
+  assert.ok(!staleRetries.some(action => action.kind === 'comment' && action.body.includes('sdd-retry')));
+
+  const approved = plan(state({
+    image: 'stale', pulls: [pull({ comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z')] })],
+  }), config);
+  assert.ok(approved.some(action => action.kind === 'merge' && action.pr === 10));
+  assert.deepEqual(runs(approved), []);
+});
+
+test('image rebuild notice is created once and closed with a comment when the marker is fresh', () => {
+  const created = plan(state({ image: 'stale' }), config);
+  const notice = created.filter(action => action.kind === 'create-issue');
+  assert.equal(notice.length, 1);
+  assert.deepEqual(notice[0], {
+    kind: 'create-issue', title: 'Factory: rebuild the daemon image',
+    body: 'Run `node .sdd/factory.ts upgrade` on the host to rebuild the factory daemon image.',
+    labels: [LABELS.human], reason: 'factory image inputs changed',
+  });
+
+  const existing = {
+    ...issue(90, [LABELS.human], 'Run `node .sdd/factory.ts upgrade` on the host to rebuild the factory daemon image.'),
+    title: 'Factory: rebuild the daemon image',
+  };
+  const repeated = plan(state({ image: 'stale', issues: [existing], notice: existing }), config);
+  assert.ok(!repeated.some(action => action.kind === 'create-issue' || action.kind === 'close-issue'));
+  const fresh = plan(state({ image: 'fresh', issues: [existing], notice: existing }), config);
+  assert.deepEqual(fresh[0], {
+    kind: 'close-issue', number: 90,
+    comment: 'The daemon image has been rebuilt and matches the current factory files. This notice is closed.',
+    reason: 'factory image is fresh',
+  });
+});
+
+test('an unknown image marker does not block delivery or review', () => {
+  assert.equal(imageState(HEAD, undefined), 'unknown');
+  const actions = plan(state({ issues: [issue(1, [LABELS.ready])], pulls: [pull()] }), config);
+  assert.deepEqual(runs(actions), ['sdd-review {"issue":3,"pr":10}', 'sdd-deliver {"issue":1,"pr":0}']);
+});
+
+test('watch fingerprint ignores ready-to-in-progress swaps and notices relevant changes', () => {
+  const snapshot: WatchSnapshot = {
+    head: HEAD,
+    issues: [{ number: 1, labels: [LABELS.ready] }],
+    pulls: [{ number: 10, headSha: HEAD, draft: false, labels: [LABELS.factory], comments: [] }],
+  };
+  const original = watchFingerprint(snapshot, config.humans);
+  assert.equal(watchFingerprint({
+    ...snapshot, issues: [{ number: 1, labels: [LABELS.inProgress] }],
+  }, config.humans), original);
+
+  const blocked = watchFingerprint({
+    ...snapshot, issues: [{ number: 1, labels: [LABELS.ready, LABELS.human] }],
+  }, config.humans);
+  assert.notEqual(watchFingerprint(snapshot, config.humans), blocked, 'removing needs-human changes the fingerprint');
+  assert.notEqual(watchFingerprint({ ...snapshot, head: OLD }, config.humans), original);
+  assert.notEqual(watchFingerprint({
+    ...snapshot, pulls: [{ ...snapshot.pulls[0], comments: [{ author: 'owner' }] }],
+  }, config.humans), original);
+});
+
+
+test('cost report maps OMP worktree folders to roles and groups dated model usage', () => {
+  const repository = '/workspace/sdd-factory-sandbox';
+  assert.equal(roleForFolder('-.paseo-worktrees-x-sdd-plan-abc-1', repository), 'planner');
+  assert.equal(roleForFolder('-.paseo-worktrees-x-sdd-review-abc-1', repository), 'reviewer');
+  assert.equal(roleForFolder('-.paseo-worktrees-x-sdd-12345678-1234-1234-1234-123456789abc-1', repository), 'developer');
+  assert.equal(roleForFolder('/workspace-sdd-factory-sandbox/', repository), 'dispatcher');
+
+  const usage = { account: 'test' };
+  const report = costReport({
+    byFolder: [
+      { folder: '-.paseo-worktrees-x-sdd-review-abc-1', totalRequests: 4, totalCost: 0.2 },
+      { folder: '/workspace-sdd-factory-sandbox/', totalRequests: 2, totalCost: 0.1 },
+    ],
+    costSeries: [
+      { timestamp: Date.parse('2026-11-30T00:00:00Z'), model: 'old', provider: 'p', requests: 9, cost: 0.9 },
+      { timestamp: Date.parse('2026-12-04T00:00:00Z'), model: 'm', provider: 'p', requests: 3, cost: 0.3 },
+    ],
+  }, usage, repository, '7d', Date.parse('2026-12-08T00:00:00Z'));
+  assert.equal(report.byRole.find(role => role.role === 'reviewer')?.metrics.totalRequests, 4);
+  assert.deepEqual(report.byModel, [{ model: 'm', provider: 'p', requests: 3, cost: 0.3, unpricedRequests: 0 }]);
+  assert.equal(report.byDay[0].day, '2026-12-04');
+  assert.equal(report.paseoUsage, usage);
+});
+
+test('upgrade decision rebuilds, restarts or does nothing from the two hashes', () => {
+  const hashes = { imageHash: 'image-1', settingsHash: 'settings-1' };
+  assert.equal(upgradeDecision(undefined, hashes), 'rebuild');
+  assert.equal(upgradeDecision({ ...hashes, imageHash: 'image-2' }, hashes), 'rebuild');
+  assert.equal(upgradeDecision({ ...hashes, settingsHash: 'settings-2' }, hashes), 'restart');
+  assert.equal(upgradeDecision(hashes, hashes), 'none');
+});
+
+test('manual SDD update decisions compare release versions and describe the pull request', () => {
+  assert.equal(sddUpdateDecision('0.6.1', 'v0.6.1'), 'up-to-date');
+  assert.equal(sddUpdateDecision('v0.6.1', '0.6.1'), 'up-to-date');
+  assert.equal(sddUpdateDecision(undefined, 'v0.6.1'), 'update');
+  assert.equal(sddUpdateDecision('0.6.0', 'v0.6.1'), 'update');
+  assert.equal(sddUpdateDecision('0.6.1', 'v0.6.1', true), 'update');
+  const body = buildSddUpdateBody('Kyziur/SpecDrivenApproach', 'v0.6.1', 'written: 1\nupdated: 2\ncreated: 3\nmanual: 4\nnext: 5');
+  assert.match(body, /https:\/\/github\.com\/Kyziur\/SpecDrivenApproach\/releases\/tag\/v0\.6\.1/);
+  assert.match(body, /written: 1[\s\S]*updated: 2[\s\S]*created: 3[\s\S]*manual: 4[\s\S]*next: 5/);
+  assert.match(body, /After merging, `watch` \(or `node \.sdd\/factory\.ts upgrade`\) deploys it\./);
 });
