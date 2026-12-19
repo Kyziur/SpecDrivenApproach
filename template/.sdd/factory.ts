@@ -503,6 +503,7 @@ export function plan(state: State, config: Config): Action[] {
    * already ended, the state still asking for it means the run ended without effect, so the fallback starts the
    * next retry under the next key, or hands the work to a person after `max_retries`. Retries count the runs
    * without effect in a row: any other comment of the factory (a review, an answer, a progress note) restarts them.
+   * These keys carry no time window: a window boundary would start the same work a second time while it runs.
    */
   const attempt = (
     target: 'issue' | 'pr', number: number, trigger: string, inputs: Record<string, number>, comments: Comment[],
@@ -511,8 +512,7 @@ export function plan(state: State, config: Config): Action[] {
   ) => {
     const effect = comments.filter(c => isFactory(c.author) && !RETRY.test(c.body)).map(c => c.createdAt).sort().at(-1);
     const { since, done } = retryBudget(comments, effect && (!resetAt || effect > resetAt) ? effect : resetAt);
-    // The first attempt keeps the plain key, so runs already started under it are recognized after an upgrade.
-    const attemptKey = (n: number) => n ? key(...keyParts, 'retry', since ? Date.parse(since) : 0, n) : key(...keyParts);
+    const attemptKey = (n: number) => [...keyParts, ...n ? ['retry', since ? Date.parse(since) : 0, n] : []].join('-');
     const why = 'ended without effect';
     const fallback: Action[] = done < config.max_retries
       ? [{ kind: 'run', trigger, inputs, key: attemptKey(done + 1), reason: `${reason}, retry ${done + 1} of ${config.max_retries}` },
