@@ -33,7 +33,8 @@ run:
       contents: read
       pull_requests: write
       issues: write
-  max_runtime: 2h
+  # Hub gives a run a GitHub token for 60 minutes: a verdict past it cannot be posted.
+  max_runtime: 1h
   idle_timeout: 30m
   # finish_execution must carry this output, so Hub rejects a run finished before its review is posted.
   output:
@@ -63,3 +64,5 @@ run:
     Call finish_execution with its output (outcome, url, summary) when done: exactly once, as your last tool
     call, alone in its turn, after every GitHub write has succeeded. It ends the run and revokes the GitHub
     token at once, so any command run with or after it fails with 401 Bad credentials.
+    The GitHub token also expires 60 minutes after this run starts and cannot be renewed; run `date -u` first
+    and plan to finish within that hour.

@@ -14,7 +14,7 @@ const HEAD = 'a'.repeat(40);
 const OLD = 'b'.repeat(40);
 const IMAGE_NOTICE_BODY = 'Run `node .sdd/factory.ts upgrade` on the host to rebuild the factory daemon image.';
 const config: Config = {
-  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, start_minutes: 30, max_retries: 2,
+  version: 1, max_parallel: 2, max_review_rounds: 2, stale_hours: 6, start_minutes: 30, max_retries: 2, max_continuations: 2,
   merge: 'auto', humans: ['owner'], plan: 'off', autonomy: { structure: 'auto', completion: 'auto' }, max_slice_criteria: 10,
   triggers: { deliver: 'sdd-deliver', review: 'sdd-review', plan: 'sdd-plan' },
 };
@@ -81,6 +81,69 @@ test('requested changes go back to the developer, an answer without commits goes
   assert.deepEqual(runs(plan(state({ pulls: [pull({ comments: [requested] })] }), config)), ['sdd-deliver {"issue":3,"pr":10}']);
   const answered = comment(BOT, `<!-- sdd-fix for=${HEAD} -->\nThe finding is wrong because…`, '2026-12-06T11:30:00Z');
   assert.deepEqual(runs(plan(state({ pulls: [pull({ comments: [requested, answered] })] }), config)), ['sdd-review {"issue":3,"pr":10}']);
+});
+
+test('a run that ended without effect is retried under the next key, then handed to a person', () => {
+  const requested = review(HEAD, 'changes', '2026-12-06T11:00:00Z');
+  const fixRun = (comments: Comment[]) => {
+    const run = plan(state({ pulls: [pull({ comments: [requested, ...comments] })] }), config).find(a => a.kind === 'run');
+    assert.ok(run?.kind === 'run');
+    return run;
+  };
+  const retryNotice = (at: string) => comment(BOT, '<!-- sdd-retry -->\nThe developer run ended without effect.', at);
+
+  // Hub answers the first key with an ended run: its fallback starts retry 1 under a new key and says so.
+  const first = fixRun([]);
+  const [retryRun, notice] = first.fallback ?? [];
+  assert.ok(retryRun?.kind === 'run' && retryRun.key !== first.key);
+  assert.deepEqual(runs([retryRun]), ['sdd-deliver {"issue":3,"pr":10}']);
+  assert.match(notice?.kind === 'comment' ? notice.body : '', /^<!-- sdd-retry -->\nThe developer run ended without effect/);
+
+  // While retry 1 runs, the dispatcher asks for its key, so it starts nothing twice; its fallback is retry 2.
+  const second = fixRun([retryNotice('2026-12-06T11:10:00Z')]);
+  assert.equal(second.key, retryRun.kind === 'run' && retryRun.key);
+  assert.ok(second.fallback?.[0]?.kind === 'run' && second.fallback[0].key !== second.key);
+
+  // After max_retries runs without effect in a row, the fallback hands the pull request to a person.
+  const last = fixRun([retryNotice('2026-12-06T11:10:00Z'), retryNotice('2026-12-06T11:20:00Z')]);
+  assert.deepEqual(runs(last.fallback ?? []), []);
+  assert.ok(last.fallback?.some(a => a.kind === 'label' && a.add.includes(LABELS.human)));
+  const handed = last.fallback?.find(a => a.kind === 'comment');
+  assert.match(handed?.kind === 'comment' ? handed.body : '', /^<!-- sdd-stop kind=runs -->\n\*\*Needs you: the developer run keeps failing/);
+
+  // Any other factory comment in between (a run that did something) restarts the count.
+  const progressed = fixRun([retryNotice('2026-12-06T11:10:00Z'), comment(BOT, 'Pushed part of the fix.', '2026-12-06T11:15:00Z'),
+    retryNotice('2026-12-06T11:20:00Z')]);
+  assert.ok(progressed.fallback?.[0]?.kind === 'run');
+
+  // The reviewer gets the same fallback.
+  const reviewRun = plan(state({ pulls: [pull()] }), config).find(a => a.kind === 'run');
+  assert.ok(reviewRun?.kind === 'run' && reviewRun.trigger === 'sdd-review' && reviewRun.fallback?.[0]?.kind === 'run');
+  const reviewNotice = reviewRun.fallback?.[1];
+  assert.match(reviewNotice?.kind === 'comment' ? reviewNotice.body : '', /The reviewer run ended without effect/);
+});
+
+test('a developer out of time hands its pushed work to the next run, a bounded number of times', () => {
+  const requested = review(OLD, 'changes', '2026-12-06T10:00:00Z');
+  const progress = (sha: string, at: string) => comment(BOT, `<!-- sdd-progress sha=${sha} -->\n**Progress**`, at);
+  const continued = plan(state({ pulls: [pull({ comments: [requested, progress(HEAD, '2026-12-06T11:00:00Z')] })] }), config);
+  assert.deepEqual(runs(continued), ['sdd-deliver {"issue":3,"pr":10}']);
+  // A draft continues at once instead of waiting stale_hours.
+  assert.deepEqual(runs(plan(state({ pulls: [pull({ draft: true, comments: [progress(HEAD, '2026-12-06T11:00:00Z')] })] }), config)),
+    ['sdd-deliver {"issue":3,"pr":10}']);
+  // Progress on an older commit, or a head the reviewer already saw, is the normal flow.
+  assert.deepEqual(runs(plan(state({ pulls: [pull({ comments: [requested, progress(OLD, '2026-12-06T09:00:00Z')] })] }), config)),
+    ['sdd-review {"issue":3,"pr":10}']);
+  // More than max_continuations hand-overs stop it for a person.
+  const many = [progress('c'.repeat(40), '2026-12-06T09:00:00Z'), progress(OLD, '2026-12-06T10:00:00Z'), progress(HEAD, '2026-12-06T11:00:00Z')];
+  const stopped = plan(state({ pulls: [pull({ comments: many })] }), config);
+  assert.deepEqual(runs(stopped), []);
+  assert.ok(stopped.some(a => a.kind === 'label' && a.add.includes(LABELS.human)));
+  const notice = stopped.find(a => a.kind === 'comment');
+  assert.match(notice?.kind === 'comment' ? notice.body : '', /^<!-- sdd-stop kind=progress -->/);
+  // `@sdd continue` grants a fresh budget.
+  assert.deepEqual(runs(plan(state({ pulls: [pull({ comments: [...many.slice(0, 2), comment('owner', '@sdd continue', '2026-12-06T10:30:00Z'),
+    comment(BOT, 'Continuing.', '2026-12-06T10:40:00Z'), many[2]] })] }), config)), ['sdd-deliver {"issue":3,"pr":10}']);
 });
 
 test('more change requests than max_review_rounds stop the pull request for a person', () => {
@@ -339,6 +402,13 @@ test('a pending human option on a question starts the planner with the issue inp
     comments: [...question.comments, comment('factory[bot]', 'Working on it.', '2026-12-06T11:20:00Z')],
   };
   assert.deepEqual(runs(plan(state({ issues: [answered] }), config)), []);
+
+  // A retry notice is not an answer: the planner is still owed one.
+  const retrying = {
+    ...question,
+    comments: [...question.comments, comment('factory[bot]', '<!-- sdd-retry -->\nThe planner run ended without effect.', '2026-12-06T11:20:00Z')],
+  };
+  assert.deepEqual(runs(plan(state({ issues: [retrying] }), config)), ['sdd-plan {"slots":0,"issue":4,"pr":0}']);
 });
 
 test('an acceptance does not resume a pull request stopped for another reason', () => {

@@ -33,7 +33,8 @@ run:
       contents: write
       pull_requests: write
       issues: write
-  max_runtime: 4h
+  # Hub gives a run a GitHub token for 60 minutes: work past it cannot be pushed.
+  max_runtime: 1h
   idle_timeout: 30m
   # finish_execution must carry this output, so Hub rejects a run finished before its pull request is ready.
   output:
@@ -43,8 +44,8 @@ run:
       additionalProperties: false
       properties:
         outcome:
-          enum: [pull_request, blocked]
-          description: "pull_request: the pull request is ready for review. blocked: you stopped for a person (skill sdd-deliver, Stop)."
+          enum: [pull_request, progress, blocked]
+          description: "pull_request: the pull request is ready for review. progress: you pushed part of the work and the next run continues it (skill sdd-deliver, Time limit). blocked: you stopped for a person (skill sdd-deliver, Stop)."
         url:
           type: string
           pattern: "^https://github\\.com/[^/]+/[^/]+/(pull|issues)/[0-9]+"
@@ -63,3 +64,5 @@ run:
     Call finish_execution with its output (outcome, url, summary) when done: exactly once, as your last tool
     call, alone in its turn, after every GitHub write has succeeded. It ends the run and revokes the GitHub
     token at once, so any command run with or after it fails with 401 Bad credentials.
+    The GitHub token also expires 60 minutes after this run starts and cannot be renewed; run `date -u` first
+    and plan to finish within that hour.
