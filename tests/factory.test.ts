@@ -90,6 +90,35 @@ test('more change requests than max_review_rounds stop the pull request for a pe
   assert.deepEqual(runs(actions), []);
   assert.ok(actions.some(a => a.kind === 'label' && a.add.includes(LABELS.human)));
   assert.deepEqual(plan(state({ pulls: [pull({ comments, labels: [LABELS.factory, LABELS.human] })] }), config), []);
+  const notice = actions.find(a => a.kind === 'comment');
+  assert.match(notice?.kind === 'comment' ? notice.body : '', /^<!-- sdd-stop kind=rounds -->\n\*\*Needs you: [\s\S]*\*\*Reply with\*\* `@sdd continue`/);
+
+  // `@sdd continue` resumes the developer, and only change requests after it count against the next budget.
+  const resume = comment('owner', '@sdd continue', '2026-12-06T10:30:00Z');
+  assert.deepEqual(runs(plan(state({ pulls: [pull({ comments: [...comments, resume], labels: [LABELS.factory, LABELS.human] })] }), config)),
+    ['sdd-deliver {"issue":3,"pr":10}']);
+  const fixed = comment(BOT, `<!-- sdd-fix for=${HEAD} -->\nFixed.`, '2026-12-06T10:45:00Z');
+  const next = review('d'.repeat(40), 'changes', '2026-12-06T11:00:00Z');
+  assert.deepEqual(runs(plan(state({ pulls: [pull({ headSha: 'd'.repeat(40), comments: [...comments, resume, fixed, next] })] }), config)),
+    ['sdd-deliver {"issue":3,"pr":10}']);
+});
+
+test('a person resumes a stopped work item with @sdd on its issue', () => {
+  const stop = comment('factory-bot[bot]', '<!-- sdd-stop kind=environment -->\n**Needs you: ffmpeg**', '2026-12-06T10:00:00Z');
+  const answer = comment('owner', '@sdd ffmpeg is in the image now, continue', '2026-12-06T11:00:00Z');
+  const stopped = (labels: string[], comments: Comment[], body = 'Change: raise-loan-limit') =>
+    ({ ...issue(3, labels, body, '2026-12-06T11:00:00Z'), comments });
+  const resumed = plan(state({ issues: [stopped([LABELS.inProgress, LABELS.human], [stop, answer])] }), config);
+  assert.deepEqual(runs(resumed), ['sdd-deliver {"issue":3,"pr":0}']);
+  assert.ok(resumed.some(a => a.kind === 'label' && a.number === 3 && a.remove.includes(LABELS.human)));
+  // Handed back after its retries (no sdd:in-progress left): it gets its slot back.
+  const handedBack = plan(state({ issues: [stopped([LABELS.human], [stop, answer])] }), config);
+  assert.ok(handedBack.some(a => a.kind === 'label' && a.number === 3 && a.add.includes(LABELS.inProgress)));
+  // Answered already, never started by the factory, or a question: not a developer run.
+  const reply = comment('factory-bot[bot]', 'Continuing.', '2026-12-06T11:10:00Z');
+  assert.deepEqual(runs(plan(state({ issues: [stopped([LABELS.inProgress, LABELS.human], [stop, answer, reply])] }), config)), []);
+  assert.deepEqual(runs(plan(state({ issues: [stopped([LABELS.human], [answer])] }), config)), []);
+  assert.deepEqual(runs(plan(state({ issues: [stopped([LABELS.human], [stop, answer], 'Blocks: raise-loan-limit')] }), config)), ['sdd-plan {"slots":0,"issue":3,"pr":0}']);
 });
 
 test('a pull request that conflicts with the base goes back to the developer instead of review or merge', () => {
@@ -143,6 +172,9 @@ test('a started issue without a pull request is retried a bounded number of time
   // Restarted by a person later: retries before that no longer count, and the run gets a new delivery key.
   const restarted = plan(state({ issues: [started({ resetAt: '2026-12-06T11:15:00Z', comments: [retried('2026-12-06T11:10:00Z'), retried('2026-12-06T11:20:00Z')] })] }), config);
   assert.deepEqual(runs(restarted), ['sdd-deliver {"issue":3,"pr":0}']);
+  // So does a person's @sdd comment.
+  const steered = plan(state({ issues: [started({ comments: [retried('2026-12-06T11:10:00Z'), comment('owner', '@sdd continue', '2026-12-06T11:15:00Z'), retried('2026-12-06T11:20:00Z')] })] }), config);
+  assert.deepEqual(runs(steered), ['sdd-deliver {"issue":3,"pr":0}']);
   // An issue with a pull request is driven by the pull request, however quiet.
   const quiet = started({ updatedAt: '2026-12-06T05:00:00Z' });
   assert.deepEqual(plan(state({ issues: [quiet], pulls: [pull({ comments: [review(HEAD, 'approve', '2026-12-06T11:00:00Z')], checks: 'pending' })] }), config), []);

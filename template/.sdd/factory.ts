@@ -80,7 +80,7 @@ const LABEL_INFO: Record<string, [string, string]> = {
   [LABELS.factory]: ['5319e7', 'Factory: pull request made by the factory'],
   [LABELS.approved]: ['0e8a16', 'Factory: reviewer approved the head commit'],
   [LABELS.changes]: ['d93f0b', 'Factory: reviewer requested changes on the head commit'],
-  [LABELS.human]: ['b60205', 'Factory stopped: read the last comment, remove the label to continue'],
+  [LABELS.human]: ['b60205', 'Needs you: read the newest "Needs you" comment and reply as it says'],
   [LABELS.spec]: ['1d76db', 'Factory specification pull request; dispatcher applies the autonomy policy'],
   [LABELS.specGap]: ['5319e7', 'Factory: specification gap for the planner to resolve'],
   [LABELS.env]: ['fbca04', 'Factory stopped because the environment needs attention'],
@@ -88,10 +88,25 @@ const LABEL_INFO: Record<string, [string, string]> = {
 
 const REVIEW = /<!--\s*sdd-review\s+sha=([0-9a-f]{40})\s+verdict=(approve|changes)(?:\s+class=(structure|completion|rule))?\s*-->/;
 const FIXED = /<!--\s*sdd-fix\s+for=([0-9a-f]{40})\s*-->/;
+const STOP = /<!--\s*sdd-stop\b/;
 const RETRY = /<!--\s*sdd-retry\s*-->/;
 
 const IMAGE_FILES = ['Dockerfile', 'compose.yml', 'configure-daemon.mjs', 'start-daemon.sh'];
 const IMAGE_MARKER = join(homedir(), '.sdd-factory/image.json');
+/**
+ * A comment that hands work to a person. The product owner reads it, not an engineer of the code: one line of
+ * what is needed, what happened, numbered steps, and the exact reply that lets the factory continue.
+ * The `sdd-stop` marker makes the newest hand-off easy to find; the agents' own stops use the same shape.
+ */
+export function handoff(kind: string, need: string, happened: string, steps: string[], replies: string[]): string {
+  return [
+    `<!-- sdd-stop kind=${kind} -->`,
+    `**Needs you: ${need}**`, '', happened, '', '**What to do**',
+    ...steps.map((step, index) => `${index + 1}. ${step}`), '',
+    `**Reply with** ${replies.join(' or ')}`,
+  ].join('\n');
+}
+
 const IMAGE_NOTICE = 'Factory: rebuild the daemon image';
 const IMAGE_NOTICE_BODY = 'Run `node .sdd/factory.ts upgrade` on the host to rebuild the factory daemon image.';
 
@@ -293,6 +308,12 @@ function acceptedByHuman(comments: Comment[], humans: string[]) {
   return last !== undefined && ACCEPTANCE.test(last.body);
 }
 
+/** When a person last steered the item with `@sdd`: retries and review rounds before it no longer count. */
+function lastRequest(comments: Comment[], humans: string[]) {
+  return comments.filter(comment => isHuman(humans, comment.author) && /@sdd\b/i.test(comment.body))
+    .map(comment => comment.createdAt).sort().at(-1) ?? '';
+}
+
 function isQuestionIssue(issue: Issue) {
   return issue.labels.includes(LABELS.human)
     && (hasBlocksLine(issue.body) || /^Spec gap:/i.test(issue.title));
@@ -430,12 +451,14 @@ export function plan(state: State, config: Config): Action[] {
     target: 'issue' | 'pr', number: number, inputs: Record<string, number>, trigger: string | undefined,
     comments: Comment[], resetAt: string | undefined, why: string,
   ) => {
-    const done = comments.filter(c => RETRY.test(c.body) && (!resetAt || c.createdAt > resetAt)).length;
+    const request = lastRequest(comments, config.humans);
+    const since = resetAt && resetAt > request ? resetAt : request;
+    const done = comments.filter(c => RETRY.test(c.body) && c.createdAt > since).length;
     if (done < config.max_retries) {
       if (!trigger || state.image === 'stale') return;
       actions.push({
         kind: 'run', trigger, inputs,
-        key: ['retry', target, number, resetAt ? Date.parse(resetAt) : 0, done + 1].join('-'),
+        key: ['retry', target, number, since ? Date.parse(since) : 0, done + 1].join('-'),
         reason: `#${number}: ${why}, retry ${done + 1} of ${config.max_retries}`,
       });
       actions.push({
@@ -451,8 +474,12 @@ export function plan(state: State, config: Config): Action[] {
     });
     actions.push({
       kind: 'comment', target, number,
-      body: `The developer run ${why}, also after ${done} retries. Check the runs in Hub, fix the cause, then remove \`sdd:needs-human\``
-        + (target === 'issue' ? ' and add `sdd:ready` to start it again.' : ' to let the factory continue.'),
+      body: handoff('runs', 'the developer run keeps failing',
+        `The developer run ${why}, also after ${done} retries. This is usually the factory itself (Hub, the daemon, `
+          + 'its image or the trigger), not the work.',
+        [`Open the latest runs of \`${trigger ?? 'the deliver trigger'}\` in Hub and read how they ended.`,
+          'Fix the cause: restart the daemon, rebuild its image with `node .sdd/factory.ts upgrade`, or fix the trigger.'],
+        ['`@sdd continue` (starts the developer again with a fresh retry budget)']),
     });
   };
 
@@ -543,7 +570,13 @@ export function plan(state: State, config: Config): Action[] {
             : `is \`${decisionClass}\`, and \`autonomy.${decisionClass}\` is "human"`;
         actions.push({
           kind: 'comment', target: 'pr', number: pull.number,
-          body: `The reviewer approved this specification change; it ${why}. Merge it, or comment \`@sdd accept\`, \`@sdd option N\` or \`@sdd <instructions>\`.`,
+          body: handoff('spec', decisionClass === 'rule' ? 'a product decision' : 'your approval of a specification change',
+            `The reviewer approved this specification pull request; it ${why}.`,
+            ['Read the pull request description: it says what changes in the specification and why.',
+              'To take it as it is, reply `@sdd accept` (or merge it yourself).',
+              'To change it, reply with instructions; the planner rewrites it and it waits for you again.',
+              'To reject it, close the pull request.'],
+            ['`@sdd accept`', '`@sdd <instructions>`']),
         });
         continue;
       }
@@ -560,7 +593,12 @@ export function plan(state: State, config: Config): Action[] {
         });
         actions.push({
           kind: 'comment', target: 'pr', number: pull.number,
-          body: 'The reviewer approved this commit but required checks failed. Fix the checks or comment `@sdd` with instructions, then remove `sdd:needs-human`.',
+          body: handoff('checks', 'failing checks on an approved pull request',
+            `The reviewer approved \`${short(pull.headSha)}\`, but required checks failed, so it cannot merge.`,
+            ['Open the failed check in the pull request\'s **Checks** tab.',
+              'If the code is at fault, reply `@sdd fix the failing checks`.',
+              'If the check itself is broken (CI setup, a flaky service), fix it on `main`, then reply `@sdd continue`.'],
+            ['`@sdd fix the failing checks`', '`@sdd continue`']),
         });
       }
       continue;
@@ -576,7 +614,9 @@ export function plan(state: State, config: Config): Action[] {
       });
       continue;
     }
-    const rounds = all.filter(marker => marker.verdict === 'changes').length;
+    // A person's `@sdd` request grants a fresh budget of review rounds.
+    const steered = lastRequest(pull.comments, config.humans);
+    const rounds = all.filter(marker => marker.verdict === 'changes' && marker.at > steered).length;
     if (rounds > config.max_review_rounds) {
       actions.push({
         kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
@@ -584,7 +624,14 @@ export function plan(state: State, config: Config): Action[] {
       });
       actions.push({
         kind: 'comment', target: 'pr', number: pull.number,
-        body: `The factory stopped after ${rounds} change requests. Decide how to proceed (comment \`@sdd\` with instructions), then remove \`sdd:needs-human\`.`,
+        body: handoff('rounds', `the review has not converged after ${rounds} rounds`,
+          `The reviewer requested changes ${rounds} times (limit ${config.max_review_rounds}). The factory does not `
+            + 'start another fix round by itself, so the pull request does not keep consuming runs without anyone noticing.',
+          ['Read the **Blocking** list of the latest review (the newest comment starting with **Verdict: changes**).',
+            `If the findings are right and the developer should keep fixing them, reply \`@sdd continue\`: it gets ${config.max_review_rounds} more rounds.`,
+            'If the work should change (split part of it off, defer a finding, accept a limitation), reply with instructions instead.',
+            'If the pull request should not continue, close it.'],
+          ['`@sdd continue`', '`@sdd <instructions>`']),
       });
       continue;
     }
@@ -592,12 +639,34 @@ export function plan(state: State, config: Config): Action[] {
       ['fix', pull.number, short(pull.headSha), rounds]);
   }
 
+  // A person's `@sdd` on a stopped work item resumes its developer. Questions and gaps go to the planner instead;
+  // an item with a pull request is steered on the pull request.
+  const requested = new Set<number>();
+  if (config.triggers.deliver && state.image !== 'stale') for (const issue of state.issues) {
+    if (!issue.labels.includes(LABELS.human) || gathersQuestionComments(issue) || linked.has(issue.number)
+      || resumedIssues.has(issue.number) || issue.title === IMAGE_NOTICE) continue;
+    // Only work the factory started: in progress, or handed back after its retries (an `sdd-stop` comment).
+    const started = issue.labels.includes(LABELS.inProgress) || (issue.comments ?? []).some(c => STOP.test(c.body));
+    const request = answeredHumanComments(issue.comments ?? [], author => author.endsWith('[bot]')).at(-1);
+    if (!started || !request) continue;
+    requested.add(issue.number);
+    actions.push({
+      kind: 'label', target: 'issue', number: issue.number,
+      add: issue.labels.includes(LABELS.inProgress) ? [] : [LABELS.inProgress], remove: [LABELS.human, LABELS.ready],
+      reason: `#${issue.number}: request from ${request.author}`,
+    });
+    actions.push({
+      kind: 'run', trigger: config.triggers.deliver, inputs: { issue: issue.number, pr: 0 },
+      key: key('resume', issue.number, request.id), reason: `#${issue.number}: request from ${request.author}`,
+    });
+  }
+
   const open = new Set(state.issues.map(issue => issue.number));
   const busy = state.issues.filter(issue => issue.labels.includes(LABELS.inProgress)
-    && (!issue.labels.includes(LABELS.human) || resumedIssues.has(issue.number)));
+    && (!issue.labels.includes(LABELS.human) || resumedIssues.has(issue.number)) || requested.has(issue.number));
   for (const issue of busy) {
     const idle = (state.now.getTime() - Date.parse(issue.updatedAt)) / 3_600_000;
-    if (!linked.has(issue.number) && idle * 60 >= config.start_minutes) {
+    if (!linked.has(issue.number) && !requested.has(issue.number) && idle * 60 >= config.start_minutes) {
       retry('issue', issue.number, { issue: issue.number, pr: 0 }, config.triggers.deliver,
         issue.comments ?? [], issue.resetAt, `opened no pull request within ${Math.floor(idle * 60)} min`);
     }
@@ -619,8 +688,12 @@ export function plan(state: State, config: Config): Action[] {
     });
     actions.push({
       kind: 'comment', target: 'issue', number: issue.number,
-      body: `This is a question, not a work item, so it was not started. Reply with \`@sdd accept\` to take the recommended option, \`@sdd option N\` to choose another option, or \`@sdd <instructions>\` to explain what you need.`
-        + (unknown.length ? ` Unknown Criteria IDs: ${unknown.join(', ')}.` : ''),
+      body: handoff('question', 'an answer to this question, not `sdd:ready`',
+        unknown.length
+          ? `This issue names acceptance criteria that are not in the living specifications yet (${unknown.join(', ')}), so it is a question about a change, not work the developer can start.`
+          : 'This issue is a question (it has a `Blocks:` line), so it was not started as work.',
+        ['Read the options in the issue; the first one is recommended.'],
+        ['`@sdd accept`', '`@sdd option N`', '`@sdd <instructions>`']),
     });
   }
   if (state.image !== 'stale') for (const issue of ready) {
@@ -795,7 +868,9 @@ export function gather(cwd: string, now = new Date(), work = false): State {
     const retryable = issue.labels.includes(LABELS.inProgress) && !issue.labels.includes(LABELS.human)
       && !linked.has(issue.number);
     if (retryable) issue.resetAt = lastLabelEvent(issue.number, 'labeled', LABELS.inProgress);
-    if (retryable || gathersQuestionComments(issue)) issue.comments = comments(issue.number);
+    // A stopped work item without a pull request resumes on a person's `@sdd` comment.
+    const stopped = issue.labels.includes(LABELS.human) && !linked.has(issue.number);
+    if (retryable || stopped || gathersQuestionComments(issue)) issue.comments = comments(issue.number);
   }
   const closed = new Set<number>();
   const ready = [...issues.values()].filter(i => i.labels.includes(LABELS.ready));
