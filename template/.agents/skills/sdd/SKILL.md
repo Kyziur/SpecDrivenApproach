@@ -50,6 +50,29 @@ Every specification decision falls in one class. Agents decide the first two the
 
 Test: would a reasonable product owner have to choose between outcomes, and would undoing the choice cost more than one small change? If not, it is structure or completion: decide it, write it into the specification, and say which source it follows from. Unattended agents do so through a specification pull request (skill `sdd-plan`); `node .sdd/sdd.ts spec-diff` shows which class a specification diff has.
 
+## Handing work to a person
+
+Unattended agents hand work to the product owner with the label `sdd:needs-human` and one comment. The product owner reads it, not an engineer of this code, and must be able to act on it without reading the code, the diff or earlier comments. Before you write it, check the **Who decides** test once more: what you can find out, decide or fix yourself is not a hand-off. Write it in this shape:
+
+```markdown
+<!-- sdd-stop kind=<rule|proof|environment|tooling> -->
+**Needs you: <the decision or action, in one line of business words>**
+
+<What happened, in one to three sentences. Name requirements by name, IDs in parentheses.>
+
+**What to do**
+1. <A concrete step for a person: which option to choose and what each gives, which tool to add where, which file to change and how.>
+
+**Reply with** `@sdd <the exact comment that lets the work continue>`
+
+<details><summary>Technical details</summary>
+
+<Commands, outputs, file paths and line numbers that a maintainer needs.>
+</details>
+```
+
+Every step names who does what. Never "resolve the contract", "decide how to proceed" or "fix the environment" without saying how. A decision lists the options with their consequences, the recommended one first. When the only correct fix is in files agents must not edit (`.sdd/*.ts`, `.paseo/`, `.github/workflows/`), name the file and the change. A question about a rule is an issue in the question format of the planner skill (`sdd-plan`), not this comment.
+
 ## Rules
 
 - Never edit `openspec/specs` directly for rule changes; use a change. Typos and Purpose text may be edited directly.

@@ -311,7 +311,9 @@ export function checkCommand(root: string, id?: string, options: { all?: boolean
     p = preview(root, specs, source, id);
     catalog = p.after;
     changed = changedIds(p.before, p.after);
-    errors.push(...integrity(root, 'HEAD', root, source, p));
+    // Retired IDs come from the base history: this branch's own earlier delivery (a change reopened by rebase)
+    // put the change's new IDs into openspec/specs, which would otherwise read as their retirement.
+    errors.push(...integrity(root, base, root, source, p));
     hints.push(...exampleHints(p.before, p.after));
     hints.push(...unchangedTests(root, config, p.before, p.after, base)
       .map(ac => ac + ' wording changed but no test block naming it changed: make sure its test asserts the new rule'));

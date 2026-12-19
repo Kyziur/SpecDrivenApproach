@@ -568,6 +568,62 @@ test('rebase reopens a change already archived on the branch and restores base s
   assert.equal(readdirSync(join(f.root, 'openspec/changes/archive')).length, 0);
 });
 
+test('a change reopened by rebase keeps the IDs it adds: its own archive commit does not retire them', () => {
+  const f = fixture();
+  f.restoreChange();
+  const delta = join(f.change, 'specs/loan-policy/spec.md');
+  writeFileSync(delta, read(delta) + `
+## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-FR-010] Loan receipt
+The system SHALL give the member a receipt for each loan.
+
+#### Scenario: [LOAN-AC-010] Receipt after a loan
+- **MANUAL**: librarian checks the printed receipt
+- **WHEN** a member borrows an item
+- **THEN** the member receives a receipt
+`);
+  f.implement();
+  f.tick();
+  finish(f.root, 'raise-loan-limit');
+  f.commit('deliver');
+  f.command('checkout', '-q', 'main');
+  writeFileSync(join(f.root, 'README.md'), 'main moved on\n');
+  f.commit('unrelated work on main');
+  f.command('checkout', '-q', 'feature');
+  f.command('merge', '-q', '--no-edit', 'main');
+  assert.equal(rebase(f.root, 'raise-loan-limit', 'main').reopened, true);
+  const problems = JSON.stringify(checkCommand(f.root, 'raise-loan-limit').result.problems ?? '');
+  assert.doesNotMatch(problems, /Retired ID/);
+  finish(f.root, 'raise-loan-limit');
+  f.commit('deliver again');
+  assert.equal(ci(f.root, 'main').result, 'pass');
+
+  // An ID that main itself once had and removed stays retired.
+  const g = fixture();
+  g.command('checkout', '-q', 'main');
+  legacyRule(g.root);
+  g.commit('legacy rule');
+  writeFileSync(g.spec, read(g.spec).replace(/\n### Requirement: \[LOAN-BR-002\][\s\S]*?the loan is refused\n/, '\n'));
+  g.commit('rule removed');
+  g.command('checkout', '-q', 'feature');
+  g.command('reset', '-q', '--hard', 'main');
+  g.restoreChange();
+  writeFileSync(join(g.change, 'specs/loan-policy/spec.md'), read(join(g.change, 'specs/loan-policy/spec.md')) + `
+## ADDED REQUIREMENTS
+
+### Requirement: [LOAN-BR-002] Reused identity
+The system SHALL reuse an old identity.
+
+#### Scenario: [LOAN-AC-003] Reused criterion
+- **MANUAL**: someone checks it
+- **WHEN** it happens
+- **THEN** it is reused
+`);
+  g.implement();
+  assert.match(JSON.stringify(checkCommand(g.root, 'raise-loan-limit').result.problems), /Retired ID cannot be reused: LOAN-BR-002/);
+});
+
 /* ---------- discovery ---------- */
 
 test('sdd ids returns living IDs only', () => {
