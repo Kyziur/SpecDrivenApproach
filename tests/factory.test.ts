@@ -123,6 +123,15 @@ test('a run that ended without effect is retried under the next key, then handed
   assert.match(reviewNotice?.kind === 'comment' ? reviewNotice.body : '', /The reviewer run ended without effect/);
 });
 
+test('a run in progress keeps its key across time windows', () => {
+  const requested = review(HEAD, 'changes', '2026-12-06T11:00:00Z');
+  const fixKey = (at: string) => plan(state({ now: new Date(at), pulls: [pull({ comments: [requested] })] }), config)
+    .find(a => a.kind === 'run');
+  const before = fixKey('2026-12-06T11:59:00Z');
+  const after = fixKey('2026-12-06T12:01:00Z');
+  assert.ok(before?.kind === 'run' && after?.kind === 'run' && before.key === after.key);
+});
+
 test('a developer out of time hands its pushed work to the next run, a bounded number of times', () => {
   const requested = review(OLD, 'changes', '2026-12-06T10:00:00Z');
   const progress = (sha: string, at: string) => comment(BOT, `<!-- sdd-progress sha=${sha} -->\n**Progress**`, at);
@@ -395,7 +404,7 @@ test('a pending human option on a question starts the planner with the issue inp
   };
   const actions = plan(state({ issues: [question] }), config);
   assert.deepEqual(runs(actions), ['sdd-plan {"slots":0,"issue":4,"pr":0}']);
-  assert.ok(actions.some(action => action.kind === 'run' && action.key.startsWith(`answer-4-${question.comments[0].id}-`)));
+  assert.ok(actions.some(action => action.kind === 'run' && action.key === `answer-4-${question.comments[0].id}`));
 
   const answered = {
     ...question,
