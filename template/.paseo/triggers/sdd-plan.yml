@@ -71,3 +71,5 @@ run:
     Call finish_execution with its output (issues, pull_requests, summary) when done: exactly once, as your last
     tool call, alone in its turn, after every GitHub write has succeeded. It ends the run and revokes the GitHub
     token at once, so any command run with or after it fails with 401 Bad credentials.
+    The GitHub token also expires 60 minutes after this run starts and cannot be renewed; run `date -u` first
+    and plan to finish within that hour.

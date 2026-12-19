@@ -17,8 +17,10 @@ export type Config = {
   stale_hours: number;
   /** Minutes a started issue may go without a factory pull request before its developer run is started again. */
   start_minutes: number;
-  /** Developer runs started again for one issue or draft before it is handed to a person. */
+  /** Runs started again for one work item whose run ended without effect, before it is handed to a person. */
   max_retries: number;
+  /** Runs a developer may hand its unfinished work to (an `sdd-progress` comment) before a person must step in. */
+  max_continuations: number;
   merge: 'auto' | 'human';
   humans: string[];
   /** `auto`: the dispatcher starts the planner when main owes work and the queue is short. */
@@ -62,7 +64,11 @@ export type State = {
 };
 export type Action =
   | { kind: 'merge'; pr: number; reason: string }
-  | { kind: 'run'; trigger: string; inputs: Record<string, number>; key: string; reason: string }
+  /**
+   * `fallback` runs instead when Hub reports that the run of this delivery key already ended: the state still asks
+   * for the run, so it ended without effect (it crashed, timed out, or lost its GitHub token).
+   */
+  | { kind: 'run'; trigger: string; inputs: Record<string, number>; key: string; reason: string; fallback?: Action[] }
   | { kind: 'label'; target: 'issue' | 'pr'; number: number; add: string[]; remove: string[]; reason: string }
   | { kind: 'comment'; target: 'issue' | 'pr'; number: number; body: string }
   | { kind: 'create-issue'; title: string; body: string; labels: string[]; reason: string }
@@ -88,8 +94,10 @@ const LABEL_INFO: Record<string, [string, string]> = {
 
 const REVIEW = /<!--\s*sdd-review\s+sha=([0-9a-f]{40})\s+verdict=(approve|changes)(?:\s+class=(structure|completion|rule))?\s*-->/;
 const FIXED = /<!--\s*sdd-fix\s+for=([0-9a-f]{40})\s*-->/;
+const PROGRESS = /<!--\s*sdd-progress\s+sha=([0-9a-f]{40})\s*-->/;
 const STOP = /<!--\s*sdd-stop\b/;
 const RETRY = /<!--\s*sdd-retry\s*-->/;
+type Role = 'developer' | 'reviewer' | 'planner';
 
 const IMAGE_FILES = ['Dockerfile', 'compose.yml', 'configure-daemon.mjs', 'start-daemon.sh'];
 const IMAGE_MARKER = join(homedir(), '.sdd-factory/image.json');
@@ -245,6 +253,7 @@ export function readConfig(root: string): Config {
     stale_hours: positive(data.stale_hours, 'stale_hours'),
     start_minutes: positive(data.start_minutes ?? 30, 'start_minutes'),
     max_retries: retries,
+    max_continuations: positive(data.max_continuations ?? 4, 'max_continuations'),
     triggers: {
       deliver: triggerFile(root, 'sdd-deliver').name, review: triggerFile(root, 'sdd-review').name,
       ...(planTrigger ? { plan: planTrigger } : {}),
@@ -447,13 +456,36 @@ export function plan(state: State, config: Config): Action[] {
     }
   }
 
-  const retry = (
-    target: 'issue' | 'pr', number: number, inputs: Record<string, number>, trigger: string | undefined,
-    comments: Comment[], resetAt: string | undefined, why: string,
-  ) => {
+  /** Retries count from the last restart or `@sdd` request of a person. */
+  const retryBudget = (comments: Comment[], resetAt: string | undefined) => {
     const request = lastRequest(comments, config.humans);
     const since = resetAt && resetAt > request ? resetAt : request;
-    const done = comments.filter(c => RETRY.test(c.body) && c.createdAt > since).length;
+    return { since, done: comments.filter(c => RETRY.test(c.body) && c.createdAt > since).length };
+  };
+  const retried = (target: 'issue' | 'pr', number: number, role: Role, why: string, done: number): Action => ({
+    kind: 'comment', target, number,
+    body: `<!-- sdd-retry -->\nThe ${role} run ${why}. Starting it again (retry ${done + 1} of ${config.max_retries}).`,
+  });
+  const givenUp = (target: 'issue' | 'pr', number: number, trigger: string | undefined, role: Role, why: string,
+    done: number): Action[] => [{
+    kind: 'label', target, number, add: [LABELS.human],
+    remove: target === 'issue' ? [LABELS.inProgress] : [],
+    reason: `#${number}: ${why} after ${done} retries`,
+  }, {
+    kind: 'comment', target, number,
+    body: handoff('runs', `the ${role} run keeps failing`,
+      `The ${role} run ${why}, also after ${done} retries. This is usually the factory itself (Hub, the daemon, `
+        + 'its image or the trigger), not the work: a run that crashed, hit its time limit, or outlived the '
+        + 'GitHub token Hub gives it for 60 minutes.',
+      [`Open the latest runs of \`${trigger ?? 'the trigger'}\` in Hub and read how they ended.`,
+        'Fix the cause: restart the daemon, rebuild its image with `node .sdd/factory.ts upgrade`, or fix the trigger.'],
+      [`\`@sdd continue\` (starts the ${role} again with a fresh retry budget)`]),
+  }];
+  const retry = (
+    target: 'issue' | 'pr', number: number, inputs: Record<string, number>, trigger: string | undefined,
+    comments: Comment[], resetAt: string | undefined, why: string, role: Role = 'developer',
+  ) => {
+    const { since, done } = retryBudget(comments, resetAt);
     if (done < config.max_retries) {
       if (!trigger || state.image === 'stale') return;
       actions.push({
@@ -461,26 +493,32 @@ export function plan(state: State, config: Config): Action[] {
         key: ['retry', target, number, since ? Date.parse(since) : 0, done + 1].join('-'),
         reason: `#${number}: ${why}, retry ${done + 1} of ${config.max_retries}`,
       });
-      actions.push({
-        kind: 'comment', target, number,
-        body: `<!-- sdd-retry -->\nThe developer run ${why}. Starting it again (retry ${done + 1} of ${config.max_retries}).`,
-      });
+      actions.push(retried(target, number, role, why, done));
       return;
     }
-    actions.push({
-      kind: 'label', target, number, add: [LABELS.human],
-      remove: target === 'issue' ? [LABELS.inProgress] : [],
-      reason: `#${number}: ${why} after ${done} retries`,
-    });
-    actions.push({
-      kind: 'comment', target, number,
-      body: handoff('runs', 'the developer run keeps failing',
-        `The developer run ${why}, also after ${done} retries. This is usually the factory itself (Hub, the daemon, `
-          + 'its image or the trigger), not the work.',
-        [`Open the latest runs of \`${trigger ?? 'the deliver trigger'}\` in Hub and read how they ended.`,
-          'Fix the cause: restart the daemon, rebuild its image with `node .sdd/factory.ts upgrade`, or fix the trigger.'],
-        ['`@sdd continue` (starts the developer again with a fresh retry budget)']),
-    });
+    actions.push(...givenUp(target, number, trigger, role, why, done));
+  };
+  /**
+   * Starts a run the state asks for. Its key includes the retries so far: when Hub reports that the run of this key
+   * already ended, the state still asking for it means the run ended without effect, so the fallback starts the
+   * next retry under the next key, or hands the work to a person after `max_retries`. Retries count the runs
+   * without effect in a row: any other comment of the factory (a review, an answer, a progress note) restarts them.
+   */
+  const attempt = (
+    target: 'issue' | 'pr', number: number, trigger: string, inputs: Record<string, number>, comments: Comment[],
+    resetAt: string | undefined, role: Role, keyParts: (string | number)[], reason: string,
+    isFactory: (author: string) => boolean,
+  ) => {
+    const effect = comments.filter(c => isFactory(c.author) && !RETRY.test(c.body)).map(c => c.createdAt).sort().at(-1);
+    const { since, done } = retryBudget(comments, effect && (!resetAt || effect > resetAt) ? effect : resetAt);
+    // The first attempt keeps the plain key, so runs already started under it are recognized after an upgrade.
+    const attemptKey = (n: number) => n ? key(...keyParts, 'retry', since ? Date.parse(since) : 0, n) : key(...keyParts);
+    const why = 'ended without effect';
+    const fallback: Action[] = done < config.max_retries
+      ? [{ kind: 'run', trigger, inputs, key: attemptKey(done + 1), reason: `${reason}, retry ${done + 1} of ${config.max_retries}` },
+        retried(target, number, role, why, done)]
+      : givenUp(target, number, trigger, role, why, done);
+    actions.push({ kind: 'run', trigger, inputs, key: attemptKey(done), reason, fallback });
   };
 
   const specPull = (pull: Pull) => pull.labels.includes(LABELS.factory) && pull.labels.includes(LABELS.spec);
@@ -488,15 +526,18 @@ export function plan(state: State, config: Config): Action[] {
     const isSpec = specPull(pull);
     const trigger = isSpec ? config.triggers.plan : config.triggers.deliver;
     if (!trigger || state.image === 'stale') return;
-    actions.push({
-      kind: 'run', trigger,
-      inputs: isSpec ? { slots: 0, issue, pr: pull.number } : { issue, pr: pull.number },
-      key: key(...keyParts), reason,
-    });
+    attempt('pr', pull.number, trigger, isSpec ? { slots: 0, issue, pr: pull.number } : { issue, pr: pull.number },
+      pull.comments, pull.resetAt, isSpec ? 'planner' : 'developer', keyParts, reason, author => author === pull.author);
   };
+  const reviewRun = (pull: Pull, issue: number, reason: string, keyParts: (string | number)[]) => {
+    if (state.image === 'stale') return;
+    attempt('pr', pull.number, config.triggers.review, { issue, pr: pull.number }, pull.comments, pull.resetAt,
+      'reviewer', keyParts, reason, author => author === pull.author);
+  };
+  // A retry notice is not an answer: the request stays open until a run answers it.
   const answeredHumanComments = (comments: Comment[], replyAuthor: (author: string) => boolean) =>
     comments.filter(comment => isHuman(config.humans, comment.author) && /@sdd\b/i.test(comment.body)
-      && !comments.some(reply => replyAuthor(reply.author) && reply.createdAt > comment.createdAt));
+      && !comments.some(reply => replyAuthor(reply.author) && !RETRY.test(reply.body) && reply.createdAt > comment.createdAt));
   const linked = new Set(state.pulls.map(pull => closedIssue(pull.body)).filter((number): number is number => number !== undefined));
 
   for (const pull of state.pulls) {
@@ -531,13 +572,42 @@ export function plan(state: State, config: Config): Action[] {
       developerRun(pull, issue, `#${pull.number}: request from ${last.author}`, ['comment', pull.number, last.id]);
       continue;
     }
+    // A developer that ran out of time pushed its work and handed the rest to the next run (`sdd-progress`).
+    const progress = pull.comments.filter(comment => comment.author === pull.author
+      && comment.body.match(PROGRESS)?.[1] === pull.headSha).at(-1);
+    if (progress && !head) {
+      const steered = lastRequest(pull.comments, config.humans);
+      const parts = pull.comments.filter(comment => comment.author === pull.author && PROGRESS.test(comment.body)
+        && comment.createdAt > steered).length;
+      if (parts > config.max_continuations) {
+        actions.push({
+          kind: 'label', target: 'pr', number: pull.number, add: [LABELS.human], remove: [],
+          reason: `#${pull.number}: ${parts} developer runs without finishing`,
+        });
+        actions.push({
+          kind: 'comment', target: 'pr', number: pull.number,
+          body: handoff('progress', `the work has not finished after ${parts} developer runs`,
+            `Each developer run may work for up to an hour; this work item has needed ${parts} of them (limit `
+              + `${config.max_continuations + 1}) and is not done yet. The factory does not keep going by itself, so `
+              + 'one work item does not keep consuming runs without anyone noticing.',
+            ['Read the newest comment starting with **Progress**: it says what is done and what is left.',
+              `If the remaining work is worth it, reply \`@sdd continue\`: it gets ${config.max_continuations + 1} more runs.`,
+              'If it is too big, reply with instructions to cut it down (for example, which part to leave for a later issue).'],
+            ['`@sdd continue`', '`@sdd <instructions>`']),
+        });
+        continue;
+      }
+      developerRun(pull, issue, `#${pull.number}: developer continues its work (run ${parts + 1})`,
+        ['continue', pull.number, short(pull.headSha)]);
+      continue;
+    }
     if (pull.draft) {
       const idle = (state.now.getTime() - Date.parse(pull.updatedAt)) / 3_600_000;
       if (idle >= config.stale_hours) {
         const inputs: Record<string, number> = isSpec
           ? { slots: 0, issue, pr: pull.number } : { issue, pr: pull.number };
         retry('pr', pull.number, inputs, isSpec ? config.triggers.plan : config.triggers.deliver,
-          pull.comments, pull.resetAt, `made no progress for ${Math.floor(idle)} h`);
+          pull.comments, pull.resetAt, `made no progress for ${Math.floor(idle)} h`, isSpec ? 'planner' : 'developer');
       }
       continue;
     }
@@ -549,11 +619,8 @@ export function plan(state: State, config: Config): Action[] {
     }
 
     if (!head) {
-      if (state.image !== 'stale') actions.push({
-        kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
-        key: key('review', pull.number, short(pull.headSha)),
-        reason: `#${pull.number}: head ${short(pull.headSha)} not reviewed`,
-      });
+      reviewRun(pull, issue, `#${pull.number}: head ${short(pull.headSha)} not reviewed`,
+        ['review', pull.number, short(pull.headSha)]);
       continue;
     }
     if (head.verdict === 'approve') {
@@ -607,11 +674,8 @@ export function plan(state: State, config: Config): Action[] {
     const answer = pull.comments.filter(comment => comment.author === pull.author
       && comment.body.match(FIXED)?.[1] === pull.headSha).at(-1);
     if (answer && answer.createdAt > head.at) {
-      if (state.image !== 'stale') actions.push({
-        kind: 'run', trigger: config.triggers.review, inputs: { issue, pr: pull.number },
-        key: key('review', pull.number, short(pull.headSha), answer.id),
-        reason: `#${pull.number}: developer answered the review`,
-      });
+      reviewRun(pull, issue, `#${pull.number}: developer answered the review`,
+        ['review', pull.number, short(pull.headSha), answer.id]);
       continue;
     }
     // A person's `@sdd` request grants a fresh budget of review rounds.
@@ -655,10 +719,9 @@ export function plan(state: State, config: Config): Action[] {
       add: issue.labels.includes(LABELS.inProgress) ? [] : [LABELS.inProgress], remove: [LABELS.human, LABELS.ready],
       reason: `#${issue.number}: request from ${request.author}`,
     });
-    actions.push({
-      kind: 'run', trigger: config.triggers.deliver, inputs: { issue: issue.number, pr: 0 },
-      key: key('resume', issue.number, request.id), reason: `#${issue.number}: request from ${request.author}`,
-    });
+    attempt('issue', issue.number, config.triggers.deliver, { issue: issue.number, pr: 0 }, issue.comments ?? [],
+      issue.resetAt, 'developer', ['resume', issue.number, request.id], `#${issue.number}: request from ${request.author}`,
+      author => author.endsWith('[bot]'));
   }
 
   const open = new Set(state.issues.map(issue => issue.number));
@@ -724,12 +787,9 @@ export function plan(state: State, config: Config): Action[] {
         || !linkedSpecIssues.has(issue.number)).at(-1);
       if (request) {
         answeredQuestionIssues.add(issue.number);
-        actions.push({
-          kind: 'run', trigger: config.triggers.plan,
-          inputs: { slots: 0, issue: issue.number, pr: 0 },
-          key: key('answer', issue.number, request.id),
-          reason: `#${issue.number}: answer from ${request.author}`,
-        });
+        attempt('issue', issue.number, config.triggers.plan, { slots: 0, issue: issue.number, pr: 0 },
+          issue.comments ?? [], issue.resetAt, 'planner', ['answer', issue.number, request.id],
+          `#${issue.number}: answer from ${request.author}`, author => author.endsWith('[bot]'));
       }
     }
   }
@@ -899,6 +959,9 @@ export function gather(cwd: string, now = new Date(), work = false): State {
   return state;
 }
 
+/** Hub run states after which a delivery key starts nothing new. */
+const ENDED: Record<string, true> = { succeeded: true, failed: true, timed_out: true, rejected: true };
+
 /** Perform the actions; count failures and merges (a merge changes main, so the caller ticks again). */
 export function apply(cwd: string, actions: Action[], log: (line: string) => void) {
   let failures = 0;
@@ -908,7 +971,16 @@ export function apply(cwd: string, actions: Action[], log: (line: string) => voi
       if (action.kind === 'merge') gh(cwd, 'pr', 'merge', String(action.pr), '--squash', '--delete-branch');
       else if (action.kind === 'run') {
         const inputs = Object.entries(action.inputs).flatMap(([k, v]) => ['-i', `${k}=${v}`]);
-        run('paseo', ['hub', 'run', action.trigger, ...inputs, '--delivery-key', action.trigger + '-' + action.key, '--json'], cwd);
+        const started = JSON.parse(run('paseo', ['hub', 'run', action.trigger, ...inputs,
+          '--delivery-key', action.trigger + '-' + action.key, '--json'], cwd)) as { workflowStatus?: string };
+        // Hub starts one run per key and answers a repeated key with that run's state.
+        if (action.fallback && ENDED[started.workflowStatus ?? ''] === true) {
+          log(`done ${describe(action)}: its run already ${started.workflowStatus} without effect`);
+          const result = apply(cwd, action.fallback, log);
+          failures += result.failures;
+          merged += result.merged;
+          continue;
+        }
       } else if (action.kind === 'label') {
         gh(cwd, action.target, 'edit', String(action.number),
           ...action.add.flatMap(l => ['--add-label', l]), ...action.remove.flatMap(l => ['--remove-label', l]));

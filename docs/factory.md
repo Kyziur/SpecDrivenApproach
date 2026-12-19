@@ -40,7 +40,7 @@ Only rules reach you, as a **question**: an issue with `sdd:needs-human`, a `Blo
 
 Merging the pull request yourself works too.
 
-Every other stop hands you work the same way: `sdd:needs-human` and one comment starting with `<!-- sdd-stop kind=… -->` and **Needs you:** — what is needed in one line, what happened, numbered steps, and the exact reply that continues the work (usually `@sdd continue` or `@sdd <instructions>`). Technical evidence for a maintainer sits in a collapsed **Technical details** block. Kinds: `rule`, `proof`, `environment` and `tooling` from the developer, `manual` and `environment`/`tooling` from the reviewer, and `rounds`, `checks`, `runs`, `spec` and `question` from the dispatcher. Your `@sdd` comment on the pull request, or on the issue when the work has no pull request yet, resumes it and removes the label; it also gives the item a fresh budget of review rounds and retries.
+Every other stop hands you work the same way: `sdd:needs-human` and one comment starting with `<!-- sdd-stop kind=… -->` and **Needs you:** — what is needed in one line, what happened, numbered steps, and the exact reply that continues the work (usually `@sdd continue` or `@sdd <instructions>`). Technical evidence for a maintainer sits in a collapsed **Technical details** block. Kinds: `rule`, `proof`, `environment` and `tooling` from the developer, `manual` and `environment`/`tooling` from the reviewer, and `rounds`, `progress`, `checks`, `runs`, `spec` and `question` from the dispatcher. Your `@sdd` comment on the pull request, or on the issue when the work has no pull request yet, resumes it and removes the label; it also gives the item a fresh budget of review rounds, retries and continuations.
 
 ## Work state on GitHub
 
@@ -74,10 +74,11 @@ The reviewer starts its comment with a marker for the commit it reviewed; a deve
 <!-- sdd-review sha=<full head sha> verdict=approve|changes -->
 <!-- sdd-review sha=<full head sha> verdict=approve class=structure|completion|rule -->
 <!-- sdd-fix for=<sha the review was about> -->
+<!-- sdd-progress sha=<full head sha> -->
 <!-- sdd-retry -->
 ```
 
-The `class` appears on specification pull requests; a missing class counts as `rule`. A pull request needs a review whenever its head commit has no marker, so new commits always get a new review and labels cannot go stale unnoticed. Only markers written by the pull request's author (the App's bot, `<slug>[bot]`, a login no person can register) or by a person listed in `humans` count. The dispatcher writes `sdd-retry` when it starts a developer run again; it counts the attempts.
+The `class` appears on specification pull requests; a missing class counts as `rule`. A pull request needs a review whenever its head commit has no marker, so new commits always get a new review and labels cannot go stale unnoticed. Only markers written by the pull request's author (the App's bot, `<slug>[bot]`, a login no person can register) or by a person listed in `humans` count. A developer that runs out of time writes `sdd-progress` for the head it pushed, with what is done and what is left; the next run continues from it. The dispatcher writes `sdd-retry` when it starts a run again; it counts the attempts.
 
 If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` with its approval: you perform the checks and merge.
 
@@ -86,18 +87,22 @@ If the change contains `MANUAL` criteria, the reviewer adds `sdd:needs-human` wi
 `node .sdd/factory.ts dispatch` reads issues and factory pull requests with `gh`, decides, and acts. `--dry-run` prints the plan only. Each tick, in this order:
 
 1. **Request.** A comment from a person in `humans` containing `@sdd` that the factory has not answered yet starts a developer run on that pull request (also with `sdd:approved`, and with `sdd:needs-human`, which it removes). `@sdd accept` alone is not a request.
+   **Continue.** An `sdd-progress` comment for the head commit, with no review of that commit yet, starts the next developer run on that pull request, draft or not. After more than `max_continuations` of them since your last `@sdd` comment, the pull request gets `sdd:needs-human` instead.
 2. **Conflict.** A factory pull request that conflicts with `main`, or is behind it while branch protection requires up-to-date branches, gets a developer run to rebase it, before any review or merge; the rebased head then gets a new review.
-3. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run.
+3. **Review.** A factory pull request that is not a draft and has no marker for its head commit gets a review run. A developer fixing review findings turns the pull request into a draft while it pushes step by step and marks it ready when it is done, so the reviewer sees only finished rounds.
 4. **Merge.** An `approve` marker on the head commit, all checks passed, no conflict and `merge: "auto"`: squash-merge and delete the branch. With `merge: "human"` it waits for you. Approved with failed checks: `sdd:needs-human`. A specification pull request also merges when no check ran on it at all (CI filtered by path), and only when its class is `structure` or `completion` and `autonomy` allows that class, or when you accepted it (`@sdd accept` or `@sdd option N` on it or on the issue it closes); otherwise it gets `sdd:needs-human` with what you decide.
 5. **Fix.** A `changes` marker on the head commit starts a developer run on the same pull request; an `sdd-fix` answer newer than the marker sends the same commit back to the reviewer. After more than `max_review_rounds` change requests since your last `@sdd` comment on it, the pull request gets `sdd:needs-human` instead.
    On a specification pull request every developer-role run of steps 1, 2, 5 and 6 starts the planner (`issue`, `pr`) instead of the developer.
 6. **Retry.** The developer opens a draft pull request as soon as it starts. An `sdd:in-progress` issue with no factory pull request after `start_minutes` (Hub failed the run, or it died before opening the draft), or a draft that has not changed for `stale_hours` (its run died mid-way), gets the developer started again with an `sdd-retry` comment. After `max_retries` retries since the issue was last started (or since you last removed `sdd:needs-human` from the draft, or commented `@sdd` on it), it gets `sdd:needs-human` instead (an issue also loses `sdd:in-progress` and frees its slot): read the comment, fix the cause, then reply `@sdd continue`.
+   The same holds for every run of steps 1, 3, 5 and 8 that **ended without effect**: Hub answers a repeated delivery key with the state of the run it already started, so when that run has ended and the state still asks for it (it crashed, hit `max_runtime`, or outlived its GitHub token), the dispatcher starts it again under a new key with an `sdd-retry` comment, and after `max_retries` such runs in a row hands the pull request or issue to you. Any other comment of the factory in between (a review, an answer, a progress note) restarts the count.
 7. **Start.** Open `sdd:ready` issues whose dependencies are closed start in issue order while fewer than `max_parallel` issues are in progress. The dispatcher starts a developer run and swaps `sdd:ready` for `sdd:in-progress`. A ready issue with a `Blocks:` line, or with `Criteria:` IDs that are not in the living specs, is a question, not work: it gets `sdd:needs-human` and a comment on how to answer it instead.
 8. **Answer.** An unanswered `@sdd` comment from a person on a question or spec-gap issue starts the planner for that issue (`issue`); it writes the answer into the question's specification pull request. On a work item the factory stopped before it had a pull request (`sdd:needs-human` with `sdd:in-progress`, or an `sdd-stop` comment), it removes `sdd:needs-human` and starts the developer again.
 9. **Plan.** When `plan: "auto"` and `test_command` is configured, count open issues labeled `sdd:ready` or `sdd:in-progress` (excluding `sdd:needs-human`). If the count is below `2 × max_parallel` and `node .sdd/factory.ts unplanned` reports work, start the planner with `slots` equal to `2 × max_parallel − queued`. Open `sdd:spec-gap` issues without a pull request start it too, whatever the queue. Work named by any open issue's `Change:`, `Criteria:` or `Blocks:` is already planned, regardless of labels.
 10. **Environment.** When the rebuild notice closes because the image is fresh again, items labeled `sdd:env` lose it and `sdd:needs-human`, and continue.
 
-Other drafts and pull requests with `sdd:needs-human` are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit and a `stale_hours` time window, so repeated ticks never start the same work twice, and a review, fix or rebase run that died without leaving its marker is retried in the next window.
+Other drafts and pull requests with `sdd:needs-human` are skipped. Runs are started with `paseo hub run <trigger> -i issue=N -i pr=M --delivery-key <key>`; Hub starts one run per key. Keys are derived from the issue, pull request, commit, the retry number and a `stale_hours` time window, so repeated ticks never start the same work twice.
+
+Hub lends each run the GitHub App's token for 60 minutes; it cannot be renewed, so a run that works longer cannot push or comment any more. The deliver, review and plan triggers therefore end runs after one hour (`max_runtime: 1h`). The developer pushes after every commit that passes its checks and, when the hour runs short, hands the rest to the next run with `sdd-progress`.
 
 Every run finishes with a structured output that Hub checks against the trigger's `output.schema` (the developer's ready pull request or the comment that stops it, the reviewer's verdict comment, the planner's issues). Hub ends a run and revokes its GitHub token as soon as the agent calls `finish_execution`, so a call without that output is refused instead of ending the run early.
 
@@ -109,7 +114,7 @@ When a slice is not ready (a change too large or needing a later capability, a m
 
 The reviewer blocks a pull request only for a violated specified rule (by ID), a regression, a security, data-loss or crash defect, or broken proof and scope rules, and reports every blocking finding in its first review. What the environment cannot run (another platform, physical devices) is listed under Not checked or MANUAL checks, never a finding. Behavior the specification does not define never blocks: the reviewer opens one `Spec gap:` issue with `Blocks:`, labeled `sdd:spec-gap` when the answer follows from the vision, design or another rule (the planner resolves it) or `sdd:needs-human` when it is a rule (a question for you).
 
-The developer stops only for a rule decision, a proof that would need a weaker test, or the environment (with `sdd:env`, naming the missing tool). Unfinished review findings are not a stop; `max_review_rounds` bounds them.
+The developer stops only for a rule decision, a proof that would need a weaker test, or the environment (with `sdd:env`, naming the missing tool). Unfinished work is not a stop: it continues in the next run, and `max_review_rounds` and `max_continuations` bound it.
 
 `node .sdd/factory.ts status` prints the work items and the plan without acting; `node .sdd/factory.ts labels` creates the labels.
 
@@ -120,9 +125,10 @@ Settings live in `.sdd/factory.json`:
   "version": 1,
   "max_parallel": 2,
   "max_review_rounds": 3,
-  "stale_hours": 6,
+  "stale_hours": 2,
   "start_minutes": 30,
   "max_retries": 2,
+  "max_continuations": 4,
   "merge": "auto",
   "plan": "off",
   "autonomy": { "structure": "auto", "completion": "auto" },
@@ -140,9 +146,10 @@ The dispatcher starts the triggers named in `.paseo/triggers/sdd-deliver.yml`, `
 | `version` | `1` | Format of the file. Leave it. |
 | `max_parallel` | `2` | Most issues of this product in progress (`sdd:in-progress`) at once. Further `sdd:ready` issues wait for a free slot. Reviews and fixes of open pull requests do not count. |
 | `max_review_rounds` | `3` | Change requests a pull request may receive since your last `@sdd` comment on it. One more (the fourth by default) stops it with `sdd:needs-human` instead of another fix run. |
-| `stale_hours` | `6` | Hours a draft factory pull request may go unchanged before its developer is started again (see `max_retries`). For open pull requests it is also the window after which a review, fix or rebase run that ended without a result is started again. |
+| `stale_hours` | `2` | Hours a draft factory pull request may go unchanged before its developer is started again (see `max_retries`). Runs last at most an hour, so two hours without a change means its run is gone. It is also the time window in delivery keys: a run that ended without effect is started again at the latest in the next window. |
 | `start_minutes` | `30` | Minutes an `sdd:in-progress` issue may go without a factory pull request (the developer's draft) before its developer run is started again. |
-| `max_retries` | `2` | Developer runs started again for one issue or draft before it gets `sdd:needs-human`. `0` hands it to you at once. |
+| `max_retries` | `2` | Runs started again for one work item whose run ended without effect (no draft, a stalled draft, no marker, no answer) before it gets `sdd:needs-human`. `0` hands it to you at once. |
+| `max_continuations` | `4` | Runs a developer that ran out of time may hand its work on to (`sdd-progress`) before the pull request gets `sdd:needs-human`. One work item gets at most `max_continuations + 1` hours of developer runs between your `@sdd` comments. |
 | `merge` | `"auto"` | `"auto"`: the dispatcher squash-merges a pull request whose head commit is approved, whose checks passed and which does not conflict. `"human"`: approved pull requests wait for you to merge. |
 | `humans` | `[]` | GitHub logins of the people who steer the factory: only their `@sdd` comments start a developer run, and only their review markers count besides the factory's own. Put at least your login here. |
 | `autonomy` | `{"structure": "human", "completion": "human"}` when missing; new products get `"auto"` for both | Which classes of specification pull requests the dispatcher merges after the reviewer's approval without you. `"human"`: such a pull request waits for your `@sdd accept` or merge. Rules always wait for you. |
