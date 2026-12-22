@@ -38,6 +38,7 @@ export const DEFAULTS = {
   'checkpoint.enabled': false,
   'bash.gitGuard': false,
   'lsp.diagnosticsOnEdit': true,
+  'mcp.namespaceThreshold': 0,
   'retry.waitForUsageReset': false,
   'codexResets.autoRedeem5h': 'no',
   'codexResets.autoRedeemWeekly': 'no',
