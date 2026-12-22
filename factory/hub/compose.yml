@@ -20,7 +20,8 @@ services:
       - hub-db:/var/lib/postgresql/data
 
   hub:
-    image: ghcr.io/getpaseo/hub:${PASEO_HUB_VERSION:-latest}
+    # Pinned to the version SDD was tested with; PASEO_HUB_VERSION in .env overrides it.
+    image: ghcr.io/getpaseo/hub:${PASEO_HUB_VERSION:-0.12.0}
     restart: unless-stopped
     depends_on:
       postgres:

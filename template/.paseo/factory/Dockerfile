@@ -1,6 +1,6 @@
 # Agent factory: a Paseo daemon with OMP that Paseo Hub dispatches SDD work to.
 # This file belongs to the product: add the toolchain its build and acceptance tests need in the marked section.
-ARG PASEO_VERSION=0.19.2
+ARG PASEO_VERSION=0.22.3
 FROM ghcr.io/getpaseo/paseo:${PASEO_VERSION}
 
 USER root
@@ -16,13 +16,13 @@ RUN install -d -m 0755 /etc/apt/keyrings \
  && rm -rf /var/lib/apt/lists/*
 
 # OMP prebuilt binary, pinned. The binary cannot update itself here: rebuild the image to upgrade.
-ARG OMP_VERSION=19.4.11
+ARG OMP_VERSION=19.8.9
 RUN curl -fsSL https://omp.sh/install | PI_INSTALL_DIR=/usr/local/bin sh -s -- --binary --ref "v${OMP_VERSION}" \
  && omp --version
 
 # FigCraft CLI, pinned and checksum-verified: agents read the design source in docs/design through its MCP server
 # (headless, confined to the run's worktree by .omp/mcp.json). Needs glibc 2.35+; the Debian 12 base has 2.36.
-ARG FIGCRAFT_VERSION=0.20.0
+ARG FIGCRAFT_VERSION=0.21.0
 RUN cd /tmp \
  && base="https://github.com/storytold/figcraft/releases/download/v${FIGCRAFT_VERSION}" \
  && file="figcraft-${FIGCRAFT_VERSION}-linux-$(uname -m).tar.gz" \

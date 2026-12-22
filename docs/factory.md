@@ -210,7 +210,7 @@ Defaults and why (override any of them in `omp-settings.json`):
 | `modelRoles` | `default`, `task`: GPT-6 Luna high; `smol`: Luna medium; `tiny`, `commit`: Luna low; `slow`, `design`, `analysis`, `review`: GPT-6.2 Sol high; `vision`: GPT-6.1 Terra medium | OMP's built-in subagents resolve through roles: `scout` uses `smol`, `task` uses `task`, `reviewer` uses `slow`; the [helper agents](#helper-agents) use `design`, `analysis` and `review`; `vision` describes images such as design screenshots for text-only models. Without roles every subagent inherits its parent's model. |
 | `task.agentModelOverrides` | `security-reviewer`: GPT-6.2 Sol high; `sonic`: Luna low | `security-reviewer` has no role; `sonic` does strictly mechanical work, so its default level is the lowest. |
 | `task.maxRecursionDepth` | `1` | Subagents cannot start their own subagents; bounds cost. |
-| `task.enableEffort` | `true` | The delegating agent may give each subagent `lo`, `med` or `hi` effort. The hint wins over the level in the role or override, which is only the default when no hint is given; `task.maxEffort` caps the hint. |
+| `task.enableEffort` | `true` | The delegating agent may give each subagent `lo`, `med` or `hi` effort. The hint wins over the level in the role or override, which is only the default when no hint is given; `task.maxEffort` caps the hint. A subagent never thinks harder than its parent (`task.capEffortAtParent`, OMP's default): subagents of the dispatcher, which runs at `low`, stay at `low`. |
 | `task.maxRuntimeMs` | `1800000` | A hung subagent is stopped after 30 minutes instead of holding the run until Hub's `max_runtime`. |
 | `gc.stale` | `true` | Prunes old sessions in the container (OMP keeps the newest 20 and the last 30 days); every run leaves one. |
 | `task.isolation.enabled` | `false` | The run already has its own worktree. |
@@ -218,6 +218,7 @@ Defaults and why (override any of them in `omp-settings.json`):
 | `checkpoint.enabled` | `false` | Nobody rewinds an unattended run. |
 | `bash.gitGuard` | `false` | The guard protects a main checkout shared by concurrent agents; it would refuse the dispatcher's `git checkout main && git pull` in the container's clone, and every developer run has its own worktree anyway. |
 | `lsp.diagnosticsOnEdit` | `true` | Type errors right after each edit, once the product's language servers are in the Dockerfile. |
+| `mcp.namespaceThreshold` | `0` | MCP tools stay separate tools, as the agents' instructions name them (FigCraft: `screenshot`, `inspect_document`, …). By default OMP turns a server with more than 12 tools into one `mcp-<server>` shell command. |
 | `retry.waitForUsageReset` | `false` | A run that hits a usage limit fails; the dispatcher retries after `stale_hours` instead of a run blocking until Hub's `max_runtime`. |
 | `codexResets.autoRedeem5h`, `autoRedeemWeekly` | `no` | An unattended run never spends your banked usage resets. |
 | `update.auto`, `startup.checkUpdate` | `false` | OMP is pinned in the image (`OMP_VERSION`); upgrade by rebuilding. |
